@@ -1,0 +1,32 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6ff">
+  <meta name="description" content="A clear, focused workspace for learning, assessments and progress at Regent Education and Research Foundation.">
+  <title>RERF · Learn with clarity</title>
+  <link rel="icon" type="image/x-icon" href="{% static 'images/rerf-favicon.ico' %}">
+  <link rel="icon" type="image/jpeg" href="{% static 'images/rerf-logo.jpg' %}">
+  <link rel="apple-touch-icon" href="{% static 'images/rerf-touch.png' %}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  <link rel="stylesheet" href="{% static 'css/landing.css' %}">
+</head>
+<body data-rerf-logo="{% static 'images/rerf-logo.jpg' %}" data-support-whatsapp-url="{{ support_whatsapp_url }}" data-support-facebook-url="{{ support_facebook_url }}" data-support-instagram-url="{{ support_instagram_url }}">
+  <div hidden aria-hidden="true">{% csrf_token %}</div>
+  <div id="app" class="app-root">
+    <div class="boot-screen" role="status" aria-live="polite">
+      <img class="boot-logo" src="{% static 'images/rerf-logo.jpg' %}" alt="">
+      <div class="boot-brand"><strong>RERF</strong><span>Regent Education and Research Foundation</span></div>
+      <div class="boot-line" aria-hidden="true"><span></span></div>
+      <small>Preparing your examination workspace…</small>
+    </div>
+  </div>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <script type="module" src="{% static 'js/app.js' %}"></script>
+</body>
+</html>

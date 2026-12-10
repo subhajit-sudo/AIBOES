@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv/
+.vercel/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+local.sqlite3*
+staticfiles/

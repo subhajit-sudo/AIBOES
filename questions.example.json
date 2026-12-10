@@ -1,0 +1,14 @@
+[
+  {
+    "prompt": "Which organelle is primarily responsible for ATP production?",
+    "options": ["Golgi apparatus", "Mitochondrion", "Lysosome", "Ribosome"],
+    "answer": 1,
+    "points": 1
+  },
+  {
+    "prompt": "What is the basic structural unit of all living organisms?",
+    "options": ["Atom", "Tissue", "Cell", "Organ"],
+    "answer": 2,
+    "points": 2
+  }
+]
