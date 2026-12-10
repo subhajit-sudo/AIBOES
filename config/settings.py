@@ -1,5 +1,6 @@
 import os
 import secrets
+import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -10,11 +11,22 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 ON_VERCEL = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV") or os.getenv("VERCEL_URL"))
+_BUILD_COMMANDS = {"collectstatic", "findstatic", "makemessages", "compilemessages"}
+_IS_BUILD_STEP = (
+    (len(sys.argv) > 1 and sys.argv[1] in _BUILD_COMMANDS)
+    or sys.argv[:1] == ["-c"]
+    or "/vercel/build/" in Path(__file__).resolve().as_posix()
+)
 DEBUG = os.getenv("DEBUG", "False").strip().lower() == "true"
 SECRET_KEY = (os.getenv("SECRET_KEY") or os.getenv("DJANGO_SECRET_KEY") or "").strip()
 if len(SECRET_KEY) < 32 or SECRET_KEY in {"dev-only-change-this-secret-before-deployment", "replace-with-a-long-random-secret"}:
-    if not DEBUG:
-        raise ImproperlyConfigured("Set a unique SECRET_KEY before running with DEBUG=False.")
+    if not DEBUG and not _IS_BUILD_STEP:
+        raise ImproperlyConfigured(
+            "Set a stable, unique SECRET_KEY (or DJANGO_SECRET_KEY) of at least 32 characters in your deployment environment."
+        )
+    # Vercel imports settings during framework detection/collectstatic. This
+    # temporary build key is not persisted; the deployed function still requires
+    # the stable secret configured in Vercel.
     SECRET_KEY = secrets.token_urlsafe(64)
 
 vercel_host = os.getenv("VERCEL_URL", "").strip()
@@ -32,10 +44,10 @@ if PUBLIC_BASE_URL:
     public_hostname = urlparse(PUBLIC_BASE_URL).hostname
     if public_hostname:
         allowed_hosts.append(public_hostname)
-if DEBUG:
+if DEBUG or _IS_BUILD_STEP:
     allowed_hosts.extend(["127.0.0.1", "localhost"])
 ALLOWED_HOSTS = list(dict.fromkeys(allowed_hosts))
-if not DEBUG and (not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS):
+if not DEBUG and not _IS_BUILD_STEP and (not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS):
     raise ImproperlyConfigured("Set ALLOWED_HOSTS or enable Vercel system environment variables before running with DEBUG=False.")
 
 csrf_trusted_origins = [origin.strip().rstrip("/") for origin in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if origin.strip()]
@@ -94,6 +106,11 @@ CSRF_COOKIE_SECURE = not DEBUG
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
 DATA_UPLOAD_MAX_MEMORY_SIZE = 1_048_576
+MONGO_URI = (os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "mongodb://127.0.0.1:27017").strip()
+MONGO_DB_NAME = os.getenv("MONGO_DB_NAME", "aibo_es")
+MONGO_IDENTITY_DB_NAME = os.getenv("MONGO_IDENTITY_DB_NAME", "").strip() or MONGO_DB_NAME
+MONGO_ACADEMIC_DB_NAME = os.getenv("MONGO_ACADEMIC_DB_NAME", "").strip() or MONGO_DB_NAME
+_HAS_REMOTE_MONGO = bool(MONGO_URI) and not MONGO_URI.startswith(("mongodb://127.0.0.1", "mongodb://localhost"))
 REDIS_URL = (os.getenv("REDIS_URL") or os.getenv("KV_URL") or "").strip()
 if REDIS_URL:
     CACHES = {
@@ -103,10 +120,12 @@ if REDIS_URL:
             "OPTIONS": {"socket_connect_timeout": 5, "socket_timeout": 5},
         }
     }
-elif DEBUG:
+elif DEBUG or _IS_BUILD_STEP:
     CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "rerf-local-throttle"}}
+elif _HAS_REMOTE_MONGO:
+    CACHES = {"default": {"BACKEND": "exam.cache.MongoCache", "LOCATION": "rate_limits"}}
 else:
-    raise ImproperlyConfigured("Set REDIS_URL to a shared cache for production rate limiting.")
+    raise ImproperlyConfigured("Set REDIS_URL (or a remote MONGODB_URI) for shared production rate limiting.")
 EMAIL_HOST = os.getenv("EMAIL_HOST", "").strip()
 EMAIL_BACKEND = os.getenv("EMAIL_BACKEND", "").strip() or (
     "django.core.mail.backends.console.EmailBackend" if DEBUG and not EMAIL_HOST else "django.core.mail.backends.smtp.EmailBackend"
@@ -130,7 +149,3 @@ STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
-MONGO_URI = (os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "mongodb://127.0.0.1:27017").strip()
-MONGO_DB_NAME = os.getenv("MONGO_DB_NAME", "aibo_es")
-MONGO_IDENTITY_DB_NAME = os.getenv("MONGO_IDENTITY_DB_NAME", "").strip() or MONGO_DB_NAME
-MONGO_ACADEMIC_DB_NAME = os.getenv("MONGO_ACADEMIC_DB_NAME", "").strip() or MONGO_DB_NAME

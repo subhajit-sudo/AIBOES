@@ -64,10 +64,12 @@ Before the first deployment, add these project environment variables in Vercel f
 | `MONGODB_URI` | The MongoDB Atlas connection string (`mongodb+srv://...`) |
 | `MONGO_IDENTITY_DB_NAME` | `aibo_identity` after the identity collections are copied there |
 | `MONGO_ACADEMIC_DB_NAME` | `aibo_academic` after the exam/result collections are copied there |
-| `REDIS_URL` | A shared Redis-compatible connection URL for production rate limits (`KV_URL` is also accepted) |
+| `REDIS_URL` | Optional shared Redis-compatible URL (`KV_URL` also accepted); if unset with a remote `MONGODB_URI`, rate limits use a MongoDB TTL cache (`rate_limits`) |
 | `PUBLIC_BASE_URL` | Your production URL, for example `https://your-project.vercel.app` |
 | `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | Your SMTP provider settings for password-reset emails |
 | `DEFAULT_FROM_EMAIL` | The verified sender address for reset emails |
+
+Generate the Django key locally with `py -c "import secrets; print(secrets.token_urlsafe(64))"`. Add the output as `SECRET_KEY` (or `DJANGO_SECRET_KEY`) under Vercel Project Settings > Environment Variables, select Production and Preview as needed, and redeploy. The build-time settings probe may use a temporary key to collect static files, but the running application requires this stable environment value for signed sessions and CSRF protection. Never put the key in `vercel.json` or commit it to the repository.
 
 Keep `MONGO_IDENTITY_DB_NAME` and `MONGO_ACADEMIC_DB_NAME` unset or set both to `aibo_es` until the Atlas copy has completed; setting them to the new names before copying would point the app at empty databases. Follow the split migration steps above, then configure both names in Vercel. In MongoDB Atlas **Network Access**, allow Vercel serverless connections (for example `0.0.0.0/0` unless using static egress IPs). Set `EMAIL_USE_TLS` or `EMAIL_USE_SSL` to match your provider. Add `ALLOWED_HOSTS` with your exact hostnames if you do not enable Vercel system environment variables; when enabled, the app adds Vercel's deployment, branch, and production hostnames (plus `PUBLIC_BASE_URL` and matching `CSRF_TRUSTED_ORIGINS`) automatically. Do not set `ALLOWED_HOSTS=*`.
 
@@ -80,7 +82,7 @@ The local `.env` and SQLite file are excluded from Vercel uploads. Environment v
 - Examinations can have an optional expiry date and time. The server withholds questions until the scheduled start, enforces expiry, and checks elapsed duration at submission. Attempts begun within the valid schedule can be resumed.
 - **Browser proctoring:** webcam access and MediaPipe face-presence/multiple-face checks run in the student's browser, with background-tab alerts and a staff review queue. Video stays in the browser; event type and timestamp are sent to the server. These checks are advisory client-side controls: the server cannot independently prove that a real camera was active or that every alert was sent, so they are not high-assurance identity verification.
 - **Automatic evaluation:** server-side MCQ scoring, weighted questions, attempt summaries and per-question answer accuracy reports. Staff may also enter a manually recorded score.
-- **Sign-in protection:** twenty failed attempts for the same email and client IP trigger a 15-minute pause. Public registration is limited to ten requests per client IP per hour. Production requires a shared Redis cache via `REDIS_URL` so limits apply across worker processes.
+- **Sign-in protection:** twenty failed attempts for the same email and client IP trigger a 15-minute pause. Public registration is limited to ten requests per client IP per hour. Production uses `REDIS_URL` when set, or falls back to a shared MongoDB TTL cache (`rate_limits`) when a remote `MONGODB_URI` is configured, so limits apply across worker processes.
 
 Create questions in the examination form by entering the prompt, adding answer choices and selecting the correct choice. JSON editing is not required.
 

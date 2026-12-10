@@ -34,7 +34,7 @@ class Command(BaseCommand):
         source = mongo[source_name]
         identity = mongo[identity_name]
         academic = mongo[academic_name]
-        expected_source = set(IDENTITY_COLLECTIONS + ACADEMIC_COLLECTIONS)
+        expected_source = set(IDENTITY_COLLECTIONS + ACADEMIC_COLLECTIONS + ("rate_limits",))
         source_collections = set(source.list_collection_names())
         unexpected_source = sorted(source_collections - expected_source)
         if unexpected_source:
