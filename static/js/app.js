@@ -29,6 +29,13 @@ const supportUrl = (value) => {
   try { const url = new URL(raw); return url.protocol === 'https:' ? escapeHtml(url.href) : ''; }
   catch (error) { return ''; }
 };
+function supportDestinations() {
+  return {
+    whatsapp: supportUrl(document.body.dataset.supportWhatsappUrl || ''),
+    facebook: supportUrl(document.body.dataset.supportFacebookUrl || 'https://www.facebook.com/rerfofficial'),
+    instagram: supportUrl(document.body.dataset.supportInstagramUrl || 'https://www.instagram.com/rerfofficial/'),
+  };
+}
 const csrf = document.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
 const state = { user: null, page: 'landing', resetToken: '', authNotice: '', dashboard: null, exams: [], students: [], results: [], analytics: null, alerts: [], suspendedSessions: [], modal: '', editingExam: null, examFormDraft: null, questionDraft: [], editingStudent: null, editingFaculty: null, editingResult: null, exam: null, examQuestions: [], examStartedAt: 0, examDuration: 0, currentQuestion: 0, answers: [], videoStream: null, faceModel: null, monitorTimer: null, countdownTimer: null, lastAlerts: {}, proctorViolationCount: 0, pendingProctorEvents: 0, examSuspended: false, proctorSuspendReason: '', search: '', examFilter: 'all', resultsSort: 'newest', submitting: false, autoSubmitFailed: false, authError: '' };
 const isStaff = () => ['admin', 'faculty'].includes(state.user?.role);
@@ -162,15 +169,23 @@ function render() {
 }
 
 function publicSupportLinks() {
-  const whatsapp = supportUrl(document.body.dataset.supportWhatsappUrl || '');
-  const facebook = supportUrl(document.body.dataset.supportFacebookUrl || '');
-  const instagram = supportUrl(document.body.dataset.supportInstagramUrl || '');
+  const { whatsapp, facebook, instagram } = supportDestinations();
   if (!whatsapp && !facebook && !instagram) return '';
   return `<div class="social-support" aria-label="Support links">
     ${whatsapp ? `<a href="${whatsapp}" target="_blank" rel="noopener noreferrer"><span class="social-support-mark social-support-mark--whatsapp">WA</span>WhatsApp support</a>` : ''}
     ${facebook ? `<a href="${facebook}" target="_blank" rel="noopener noreferrer"><span class="social-support-mark social-support-mark--facebook">f</span>Facebook</a>` : ''}
     ${instagram ? `<a href="${instagram}" target="_blank" rel="noopener noreferrer"><span class="social-support-mark social-support-mark--instagram">◎</span>Instagram</a>` : ''}
   </div>`;
+}
+
+function supportModal() {
+  const { whatsapp, facebook, instagram } = supportDestinations();
+  const channels = [
+    { url: whatsapp, name: 'WhatsApp', detail: 'Chat with RERF support', mark: 'WA', kind: 'whatsapp' },
+    { url: facebook, name: 'Facebook', detail: 'Visit the official RERF page', mark: 'f', kind: 'facebook' },
+    { url: instagram, name: 'Instagram', detail: 'Visit the official RERF profile', mark: '◎', kind: 'instagram' },
+  ].filter((channel) => channel.url);
+  return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card support-modal-card" role="dialog" aria-modal="true" aria-labelledby="support-modal-title" data-modal-card><div class="modal-header"><div><div class="eyebrow">RERF SUPPORT</div><h2 id="support-modal-title">How can we help?</h2><p>Connect with us through an official support channel.</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">${icon('close', 18)}</button></div><div class="modal-body"><div class="support-modal-links">${channels.map((channel) => `<a class="support-modal-link" href="${channel.url}" target="_blank" rel="noopener noreferrer"><span class="social-support-mark social-support-mark--${channel.kind}">${channel.mark}</span><span class="support-modal-link-copy"><strong>${channel.name} support</strong><small>${channel.detail}</small></span>${icon('arrow', 15)}</a>`).join('')}</div></div></section></div>`;
 }
 
 function renderLanding() {
@@ -421,6 +436,7 @@ function adminModal() {
 }
 
 function renderModal() {
+  if (state.modal === 'support') return supportModal();
   if (state.modal === 'exam') return examModal();
   if (state.modal === 'student') return studentModal();
   if (state.modal === 'faculty') return facultyModal();
@@ -994,7 +1010,7 @@ app.addEventListener('click', async (event) => {
     if (action === 'export-students') exportCsv('students');
     if (action === 'export-results') exportCsv('results');
     if (action === 'export-analytics') exportCsv('analytics');
-    if (action === 'help') showToast('For account help, contact your faculty administrator.');
+    if (action === 'help') { state.modal = 'support'; render(); }
     if (action === 'legal') { event.preventDefault(); showToast('Terms and privacy details are managed by your school.'); }
     if (action === 'profile') { state.modal = 'profile'; render(); }
     if (action === 'sort-results') { state.resultsSort = state.resultsSort === 'newest' ? 'oldest' : 'newest'; render(); }

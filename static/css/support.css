@@ -1,0 +1,12 @@
+.support-modal-card{width:min(430px,100%)}
+.support-modal-links{display:grid;gap:9px}
+.support-modal-link{display:flex;align-items:center;gap:11px;min-height:58px;padding:10px 12px;border:1px solid #e8edf4;border-radius:9px;background:#fbfcff;color:#34435b;text-decoration:none;transition:border-color .18s,background .18s,transform .18s}
+.support-modal-link:hover{border-color:#d4ddfb;background:#f5f7ff;transform:translateY(-1px)}
+.support-modal-link>.social-support-mark{width:32px;height:32px;flex:none;border-radius:9px;font-size:15px}
+.support-modal-link>.social-support-mark--whatsapp{font-size:11px}
+.support-modal-link-copy{min-width:0;flex:1}
+.support-modal-link-copy strong,.support-modal-link-copy small{display:block}
+.support-modal-link-copy strong{font-size:11px;font-weight:700}
+.support-modal-link-copy small{margin-top:3px;color:#8995a8;font-size:9px}
+.support-modal-link>svg{flex:none;color:#8b99b0}
+@media(max-width:480px){.support-modal-card .modal-header{padding:17px 16px 14px}.support-modal-card .modal-body{padding:14px 16px 16px}}
