@@ -97,8 +97,12 @@
 @media(max-width:1180px){.admin-ops-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.admin-ops-grid{grid-template-columns:1fr}.admin-ops-panel .panel-heading{align-items:flex-start;flex-direction:column}.admin-ops-note{font-size:8px}.exam-row-actions{align-items:flex-end}}
 @media(max-width:700px){.dashboard-focus-panel{align-items:flex-start;flex-wrap:wrap;padding:13px}.dashboard-focus-copy{flex:1 1 calc(100% - 51px)}.dashboard-focus-panel .button{margin-left:51px}.dashboard-focus-copy h2{white-space:normal}.dashboard-actions-panel .admin-ops-grid{grid-template-columns:1fr}}
-.side-nav{scrollbar-width:none;-ms-overflow-style:none}
-.side-nav::-webkit-scrollbar{display:none;width:0;height:0}
+.sidebar-brand,.workspace-switch,.sidebar-bottom{flex-shrink:0}
+.side-nav{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#52647e transparent}
+.side-nav::-webkit-scrollbar{width:4px}
+.side-nav::-webkit-scrollbar-track{background:transparent}
+.side-nav::-webkit-scrollbar-thumb{border-radius:5px;background:#52647e}
+.sidebar-bottom{position:relative;z-index:1;padding-top:8px;background:var(--navy)}
 .admin-control-panel{margin-top:16px}
 .admin-security-panel{display:flex;align-items:center;gap:13px;margin-top:14px;padding:16px}
 .admin-security-panel>div{flex:1;min-width:0}

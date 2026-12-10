@@ -166,6 +166,14 @@ function render() {
       <div class="page-wrap">${pageContent()}</div>
     </main>
   </div>${state.modal ? renderModal() : ''}`;
+  const sideNav = app.querySelector('.side-nav');
+  const activeNavItem = sideNav?.querySelector('.nav-item.is-active');
+  if (sideNav && activeNavItem) {
+    const navBounds = sideNav.getBoundingClientRect();
+    const itemBounds = activeNavItem.getBoundingClientRect();
+    if (itemBounds.top < navBounds.top) sideNav.scrollTop -= navBounds.top - itemBounds.top;
+    else if (itemBounds.bottom > navBounds.bottom) sideNav.scrollTop += itemBounds.bottom - navBounds.bottom;
+  }
 }
 
 function publicSupportLinks() {
