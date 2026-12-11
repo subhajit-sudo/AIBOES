@@ -341,6 +341,8 @@ def session(request):
 PASSWORD_RESET_MESSAGE = "If an active account exists for that email, a one-time code will arrive shortly."
 INVALID_RESET_MESSAGE = "This one-time code is invalid or has expired. Request a new code and try again."
 PASSWORD_RESET_MAX_ATTEMPTS = 5
+PASSWORD_RESET_EMAIL_REQUEST_LIMIT = 20 if settings.DEBUG else 3
+PASSWORD_RESET_IP_REQUEST_LIMIT = 100 if settings.DEBUG else 10
 
 
 def password_reset_otp_hash(challenge_id, otp):
@@ -361,7 +363,10 @@ def password_reset_request(request):
     window = 60 * 60
     email_limit_key = client_rate_limit_key("password-reset-email", request, email)
     ip_limit_key = client_rate_limit_key("password-reset-ip", request)
-    if cache.get(email_limit_key, 0) >= 3 or cache.get(ip_limit_key, 0) >= 10:
+    if (
+        cache.get(email_limit_key, 0) >= PASSWORD_RESET_EMAIL_REQUEST_LIMIT
+        or cache.get(ip_limit_key, 0) >= PASSWORD_RESET_IP_REQUEST_LIMIT
+    ):
         return JsonResponse({"error": "Too many reset requests. Please try again later."}, status=429, headers={"Retry-After": str(window)})
     increment_login_counter(email_limit_key, window)
     increment_login_counter(ip_limit_key, window)
