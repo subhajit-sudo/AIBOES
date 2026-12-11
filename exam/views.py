@@ -396,6 +396,11 @@ def password_reset_request(request):
     except Exception:
         logger.exception("Password reset email could not be sent")
         database.password_resets.delete_one({"token_hash": token_hash})
+        if settings.DEBUG:
+            return JsonResponse(
+                {"error": "We couldn't send the reset code. Check the local EmailJS settings and server output."},
+                status=503,
+            )
     return JsonResponse({"message": PASSWORD_RESET_MESSAGE, "challenge_id": challenge_id})
 
 
