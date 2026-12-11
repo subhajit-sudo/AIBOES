@@ -338,8 +338,14 @@ def session(request):
     return JsonResponse({"user": public_user(user)})
 
 
-PASSWORD_RESET_MESSAGE = "If an active account exists for that email, a password reset link will arrive shortly."
-INVALID_RESET_MESSAGE = "This password reset link is invalid or has expired. Request a new one and try again."
+PASSWORD_RESET_MESSAGE = "If an active account exists for that email, a one-time code will arrive shortly."
+INVALID_RESET_MESSAGE = "This one-time code is invalid or has expired. Request a new code and try again."
+PASSWORD_RESET_MAX_ATTEMPTS = 5
+
+
+def password_reset_otp_hash(challenge_id, otp):
+    payload = f"{challenge_id}:{otp}".encode("utf-8")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"), payload, hashlib.sha256).hexdigest()
 
 
 @api
@@ -350,7 +356,7 @@ def password_reset_request(request):
         return JsonResponse({"error": "Enter a valid email address."}, status=400)
     email = str(payload.get("email", "")).strip().lower()
     if not email or len(email) > 254 or "@" not in email:
-        return JsonResponse({"message": PASSWORD_RESET_MESSAGE})
+        return JsonResponse({"message": PASSWORD_RESET_MESSAGE, "challenge_id": secrets.token_urlsafe(32)})
 
     window = 60 * 60
     email_limit_key = client_rate_limit_key("password-reset-email", request, email)
@@ -363,32 +369,34 @@ def password_reset_request(request):
     database = get_db()
     user = database.users.find_one({"email": email}, {"id": 1, "email": 1, "name": 1, "status": 1})
     if not user or user.get("status", "active") != "active":
-        return JsonResponse({"message": PASSWORD_RESET_MESSAGE})
+        return JsonResponse({"message": PASSWORD_RESET_MESSAGE, "challenge_id": secrets.token_urlsafe(32)})
 
-    token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    challenge_id = secrets.token_urlsafe(32)
+    challenge_hash = hashlib.sha256(challenge_id.encode("utf-8")).hexdigest()
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    token_hash = password_reset_otp_hash(challenge_id, otp)
     now = datetime.now(timezone.utc)
     database.password_resets.delete_many({"user_id": user["id"]})
     database.password_resets.insert_one({
         "token_hash": token_hash,
+        "challenge_hash": challenge_hash,
         "user_id": user["id"],
+        "attempts": 0,
         "created_at": now,
         "expires_at": now + timedelta(seconds=settings.PASSWORD_RESET_TIMEOUT),
     })
-    base_url = settings.PUBLIC_BASE_URL or request.build_absolute_uri("/").rstrip("/")
-    reset_url = f"{base_url}/#reset={token}"
     try:
         send_password_reset_email(
             recipient=user["email"],
             recipient_name=user.get("name") or "there",
-            reset_url=reset_url,
+            otp=otp,
             expires_in_minutes=max(1, settings.PASSWORD_RESET_TIMEOUT // 60),
             from_email=settings.DEFAULT_FROM_EMAIL,
         )
     except Exception:
         logger.exception("Password reset email could not be sent")
         database.password_resets.delete_one({"token_hash": token_hash})
-    return JsonResponse({"message": PASSWORD_RESET_MESSAGE})
+    return JsonResponse({"message": PASSWORD_RESET_MESSAGE, "challenge_id": challenge_id})
 
 
 @api
@@ -398,17 +406,33 @@ def password_reset_confirm(request):
     if payload is None:
         return JsonResponse({"error": "Enter a new password and try again."}, status=400)
     token = str(payload.get("token", "")).strip()
+    challenge_id = str(payload.get("challenge_id", "")).strip()
+    otp = str(payload.get("otp", "")).strip()
     password = str(payload.get("password", ""))
     confirmation = str(payload.get("confirm_password", ""))
-    if not token or len(token) > 128:
+    if token and len(token) <= 128:
+        query = {"token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(), "expires_at": {"$gt": datetime.now(timezone.utc)}, "used_at": {"$exists": False}}
+    elif challenge_id and len(challenge_id) <= 128 and re.fullmatch(r"[0-9]{6}", otp):
+        challenge_hash = hashlib.sha256(challenge_id.encode("utf-8")).hexdigest()
+        query = {
+            "challenge_hash": challenge_hash,
+            "expires_at": {"$gt": datetime.now(timezone.utc)},
+            "used_at": {"$exists": False},
+            "attempts": {"$lt": PASSWORD_RESET_MAX_ATTEMPTS},
+        }
+    else:
         return JsonResponse({"error": INVALID_RESET_MESSAGE}, status=400)
     if password != confirmation:
         return JsonResponse({"error": "The passwords do not match."}, status=400)
     database = get_db()
     now = datetime.now(timezone.utc)
-    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    query = {"token_hash": token_hash, "expires_at": {"$gt": now}, "used_at": {"$exists": False}}
     reset = database.password_resets.find_one(query)
+    if not token:
+        expected_hash = password_reset_otp_hash(challenge_id, otp)
+        if not reset or not hmac.compare_digest(reset.get("token_hash", ""), expected_hash):
+            if reset:
+                database.password_resets.update_one(query, {"$inc": {"attempts": 1}})
+            return JsonResponse({"error": INVALID_RESET_MESSAGE}, status=400)
     user = database.users.find_one({"id": reset.get("user_id")}) if reset else None
     if not reset or not user or user.get("status", "active") != "active":
         return JsonResponse({"error": INVALID_RESET_MESSAGE}, status=400)
@@ -417,8 +441,11 @@ def password_reset_confirm(request):
     if policy_error:
         return JsonResponse({"error": policy_error}, status=400)
 
+    consume_query = {**query, "token_hash": reset["token_hash"]}
+    if not token:
+        consume_query["attempts"] = {"$lt": PASSWORD_RESET_MAX_ATTEMPTS}
     consumed = database.password_resets.find_one_and_update(
-        query,
+        consume_query,
         {"$set": {"used_at": now}},
         return_document=ReturnDocument.BEFORE,
     )

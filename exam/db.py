@@ -42,6 +42,7 @@ def ensure_indexes(identity_db, academic_db):
     identity_db.auth_sessions.create_index("id", unique=True)
     identity_db.auth_sessions.create_index("expires_at", expireAfterSeconds=0)
     identity_db.password_resets.create_index("token_hash", unique=True)
+    identity_db.password_resets.create_index("challenge_hash", unique=True, sparse=True)
     identity_db.password_resets.create_index("expires_at", expireAfterSeconds=0)
     identity_db.users.create_index("bootstrap_admin", unique=True, partialFilterExpression={"bootstrap_admin": True})
     academic_db.exams.create_index("created_at")

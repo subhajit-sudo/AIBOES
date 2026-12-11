@@ -16,7 +16,7 @@ EMAILJS_CONFIG_FIELDS = (
 )
 
 
-def _send_emailjs_password_reset(recipient, reset_url, expires_in_minutes):
+def _send_emailjs_password_reset(recipient, otp, expires_in_minutes):
     missing = [name for name in EMAILJS_CONFIG_FIELDS if not getattr(settings, name, "")]
     if missing:
         raise RuntimeError("EmailJS configuration is incomplete: " + ", ".join(missing))
@@ -28,7 +28,9 @@ def _send_emailjs_password_reset(recipient, reset_url, expires_in_minutes):
         "accessToken": settings.EMAILJS_PRIVATE_KEY,
         "template_params": {
             "to_email": recipient,
-            "reset_url": reset_url,
+            "email": recipient,
+            "otp": otp,
+            "expiry": expires_in_minutes,
             "expires_in_minutes": expires_in_minutes,
         },
     }
@@ -49,17 +51,17 @@ def _send_emailjs_password_reset(recipient, reset_url, expires_in_minutes):
         raise RuntimeError("EmailJS could not be reached to send the password-reset email.") from None
 
 
-def send_password_reset_email(*, recipient, recipient_name, reset_url, expires_in_minutes, from_email):
+def send_password_reset_email(*, recipient, recipient_name, otp, expires_in_minutes, from_email):
     emailjs_values = [getattr(settings, name, "") for name in EMAILJS_CONFIG_FIELDS]
     if any(emailjs_values):
-        _send_emailjs_password_reset(recipient, reset_url, expires_in_minutes)
+        _send_emailjs_password_reset(recipient, otp, expires_in_minutes)
         return
 
     message = (
         f"Hello {recipient_name},\n\n"
-        "We received a request to reset your RERF workspace password. Use the link below to choose a new password.\n\n"
-        f"{reset_url}\n\n"
-        f"This link expires in {expires_in_minutes} minutes and can be used once. "
+        "We received a request to reset your RERF workspace password. Enter this one-time code in the app:\n\n"
+        f"{otp}\n\n"
+        f"This code expires in {expires_in_minutes} minutes and can be used once. "
         "If you did not request this change, you can ignore this email."
     )
     send_mail(

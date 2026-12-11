@@ -37,7 +37,7 @@ function supportDestinations() {
   };
 }
 const csrf = document.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
-const state = { user: null, page: 'landing', resetToken: '', authNotice: '', dashboard: null, exams: [], students: [], results: [], analytics: null, alerts: [], suspendedSessions: [], modal: '', editingExam: null, examFormDraft: null, questionDraft: [], editingStudent: null, editingFaculty: null, editingResult: null, exam: null, examQuestions: [], examStartedAt: 0, examDuration: 0, currentQuestion: 0, answers: [], videoStream: null, faceModel: null, monitorTimer: null, countdownTimer: null, lastAlerts: {}, proctorViolationCount: 0, pendingProctorEvents: 0, examSuspended: false, proctorSuspendReason: '', search: '', examFilter: 'all', resultsSort: 'newest', submitting: false, autoSubmitFailed: false, authError: '' };
+const state = { user: null, page: 'landing', resetToken: '', resetChallenge: '', authNotice: '', dashboard: null, exams: [], students: [], results: [], analytics: null, alerts: [], suspendedSessions: [], modal: '', editingExam: null, examFormDraft: null, questionDraft: [], editingStudent: null, editingFaculty: null, editingResult: null, exam: null, examQuestions: [], examStartedAt: 0, examDuration: 0, currentQuestion: 0, answers: [], videoStream: null, faceModel: null, monitorTimer: null, countdownTimer: null, lastAlerts: {}, proctorViolationCount: 0, pendingProctorEvents: 0, examSuspended: false, proctorSuspendReason: '', search: '', examFilter: 'all', resultsSort: 'newest', submitting: false, autoSubmitFailed: false, authError: '' };
 const isStaff = () => ['admin', 'faculty'].includes(state.user?.role);
 
 async function api(url, options = {}) {
@@ -257,16 +257,24 @@ function renderAuth() {
 }
 
 function renderPasswordResetRequest() {
-  renderAuthFrame(`<div class="auth-heading"><span class="eyebrow">ACCOUNT RECOVERY</span><h2>Reset your password</h2><p>Enter the email address on your account and we’ll send a secure reset link.</p></div>
+  renderAuthFrame(`<div class="auth-heading"><span class="eyebrow">ACCOUNT RECOVERY</span><h2>Reset your password</h2><p>Enter the email address on your account and we’ll send a one-time code.</p></div>
     ${state.authError ? `<div class="connection-alert">${escapeHtml(state.authError)}</div>` : ''}${state.authNotice ? `<div class="auth-success" role="status">${escapeHtml(state.authNotice)}</div>` : ''}
-    <form id="password-reset-request-form" class="auth-form" autocomplete="on"><label class="field"><span>Email address</span><div class="input-wrap"><span class="input-icon">${icon('users', 17)}</span><input name="email" type="email" placeholder="you@school.edu" autocomplete="email" required></div></label><div class="form-error" role="alert"></div><button class="button button--primary button--wide auth-submit" type="submit">Send reset link <span>${icon('arrow', 17)}</span></button></form>
+    <form id="password-reset-request-form" class="auth-form" autocomplete="on"><label class="field"><span>Email address</span><div class="input-wrap"><span class="input-icon">${icon('users', 17)}</span><input name="email" type="email" placeholder="you@school.edu" autocomplete="email" required></div></label><div class="form-error" role="alert"></div><button class="button button--primary button--wide auth-submit" type="submit">Send verification code <span>${icon('arrow', 17)}</span></button></form>
     <p class="auth-switch"><button type="button" data-action="back-login">Back to sign in</button></p><div class="auth-legal">For your security, we won’t reveal whether an email address has an account.</div>`);
 }
 
 function renderPasswordResetConfirm() {
-  const expiredMessage = !state.resetToken ? `<div class="connection-alert">This reset link is incomplete. Request a new one to continue.</div>` : '';
-  const form = state.resetToken ? `<form id="password-reset-confirm-form" class="auth-form" autocomplete="off"><label class="field"><span>New password</span><div class="input-wrap"><span class="input-icon">${icon('shield', 17)}</span><input name="password" type="password" placeholder="At least 8 characters" autocomplete="new-password" required minlength="8" maxlength="256"></div></label><label class="field"><span>Confirm new password</span><div class="input-wrap"><span class="input-icon">${icon('shield', 17)}</span><input name="confirm_password" type="password" placeholder="Enter it again" autocomplete="new-password" required minlength="8" maxlength="256"></div></label><small class="auth-security-note">Include one special character, such as !@#$%.</small><div class="form-error" role="alert"></div><button class="button button--primary button--wide auth-submit" type="submit">Update password <span>${icon('arrow', 17)}</span></button></form>` : '';
-  renderAuthFrame(`<div class="auth-heading"><span class="eyebrow">ACCOUNT RECOVERY</span><h2>Choose a new password</h2><p>Use a strong password you don’t use anywhere else.</p></div>${expiredMessage}${state.authError ? `<div class="connection-alert">${escapeHtml(state.authError)}</div>` : ''}${form}<p class="auth-switch">${state.resetToken ? 'Remembered your password?' : 'Need another link?'} <button type="button" data-action="${state.resetToken ? 'back-login' : 'forgot'}">${state.resetToken ? 'Sign in' : 'Request a new one'}</button></p>`);
+  const hasRecovery = Boolean(state.resetToken || state.resetChallenge);
+  const isOtp = Boolean(state.resetChallenge);
+  const expiredMessage = !hasRecovery ? `<div class="connection-alert">Request a one-time code to continue.</div>` : '';
+  const otpField = isOtp ? `<label class="field"><span>Verification code</span><div class="input-wrap"><span class="input-icon">${icon('shield', 17)}</span><input name="otp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="Enter the 6-digit code" autocomplete="one-time-code" required></div></label>` : '';
+  const form = hasRecovery ? `<form id="password-reset-confirm-form" class="auth-form" autocomplete="off">${otpField}<label class="field"><span>New password</span><div class="input-wrap"><span class="input-icon">${icon('shield', 17)}</span><input name="password" type="password" placeholder="At least 8 characters" autocomplete="new-password" required minlength="8" maxlength="256"></div></label><label class="field"><span>Confirm new password</span><div class="input-wrap"><span class="input-icon">${icon('shield', 17)}</span><input name="confirm_password" type="password" placeholder="Enter it again" autocomplete="new-password" required minlength="8" maxlength="256"></div></label><small class="auth-security-note">Include one special character, such as !@#$%.</small><div class="form-error" role="alert"></div><button class="button button--primary button--wide auth-submit" type="submit">Update password <span>${icon('arrow', 17)}</span></button></form>` : '';
+  const title = isOtp ? 'Enter your code and choose a new password' : 'Choose a new password';
+  const description = isOtp ? 'Enter the 6-digit code sent to your email before it expires.' : 'Use a strong password you don’t use anywhere else.';
+  const footerLabel = state.resetToken ? 'Remembered your password?' : 'Didn’t receive a code?';
+  const footerAction = state.resetToken ? 'back-login' : 'forgot';
+  const footerButton = state.resetToken ? 'Sign in' : 'Request a new code';
+  renderAuthFrame(`<div class="auth-heading"><span class="eyebrow">ACCOUNT RECOVERY</span><h2>${title}</h2><p>${description}</p></div>${state.authNotice ? `<div class="auth-success" role="status">${escapeHtml(state.authNotice)}</div>` : ''}${expiredMessage}${state.authError ? `<div class="connection-alert">${escapeHtml(state.authError)}</div>` : ''}${form}<p class="auth-switch">${footerLabel} <button type="button" data-action="${footerAction}">${footerButton}</button></p>`);
 }
 
 const navItems = () => isStaff() ? [
@@ -772,6 +780,9 @@ async function handleSubmit(event) {
       const result = await api('/api/auth/password-reset/', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(form))) });
       state.authNotice = result.message;
       state.authError = '';
+      state.resetChallenge = result.challenge_id || '';
+      state.resetToken = '';
+      state.page = 'reset-password';
       render();
     } catch (error) { errorEl.textContent = error.message; }
     return;
@@ -784,10 +795,12 @@ async function handleSubmit(event) {
     if (data.password !== data.confirm_password) { errorEl.textContent = 'The passwords do not match.'; return; }
     if (!hasPasswordSpecialCharacter(data.password)) { errorEl.textContent = 'Include at least one special character, such as !@#$%.'; return; }
     try {
-      const result = await api('/api/auth/password-reset/confirm/', { method: 'POST', body: JSON.stringify({ ...data, token: state.resetToken }) });
+      const credentials = state.resetChallenge ? { challenge_id: state.resetChallenge, otp: data.otp } : { token: state.resetToken };
+      const result = await api('/api/auth/password-reset/confirm/', { method: 'POST', body: JSON.stringify({ ...data, ...credentials }) });
       state.authNotice = result.message;
       state.authError = '';
       state.resetToken = '';
+      state.resetChallenge = '';
       state.page = 'login';
       clearResetTokenFromUrl();
       render();
@@ -938,10 +951,10 @@ app.addEventListener('click', async (event) => {
   const action = button.dataset.action;
   if (action === 'close-modal' && button.classList.contains('modal-backdrop') && event.target !== button) return;
   try {
-    if (action === 'landing-login' || action === 'back-login') { if (state.page === 'reset-password') { state.resetToken = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'login'; render(); }
+    if (action === 'landing-login' || action === 'back-login') { if (state.page === 'reset-password') { state.resetToken = ''; state.resetChallenge = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'login'; render(); }
     if (action === 'landing-register') { state.authError = ''; state.authNotice = ''; state.page = 'register'; render(); }
-    if (action === 'back-landing') { if (state.page === 'reset-password') { state.resetToken = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'landing'; render(); }
-    if (action === 'forgot') { event.preventDefault(); if (state.page === 'reset-password') { state.resetToken = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'forgot-password'; render(); }
+    if (action === 'back-landing') { if (state.page === 'reset-password') { state.resetToken = ''; state.resetChallenge = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'landing'; render(); }
+    if (action === 'forgot') { event.preventDefault(); if (state.page === 'reset-password') { state.resetToken = ''; state.resetChallenge = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'forgot-password'; render(); }
     if (action === 'navigate') await go(button.dataset.page);
     if (action === 'auth-switch') { state.authError = ''; state.authNotice = ''; state.page = state.page === 'register' ? 'login' : 'register'; render(); }
     if (action === 'toggle-password') { const input = button.parentElement.querySelector('input'); input.type = input.type === 'password' ? 'text' : 'password'; button.textContent = input.type === 'password' ? 'Show' : 'Hide'; }
