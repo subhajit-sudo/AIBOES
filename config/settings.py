@@ -137,6 +137,10 @@ EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "true").strip().lower() == "true"
 EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "false").strip().lower() == "true"
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "").strip() or "RERF Exam Support <no-reply@localhost>"
+EMAILJS_SERVICE_ID = os.getenv("EMAILJS_SERVICE_ID", "").strip()
+EMAILJS_TEMPLATE_ID = os.getenv("EMAILJS_TEMPLATE_ID", "").strip()
+EMAILJS_PUBLIC_KEY = os.getenv("EMAILJS_PUBLIC_KEY", "").strip()
+EMAILJS_PRIVATE_KEY = os.getenv("EMAILJS_PRIVATE_KEY", "").strip()
 PASSWORD_RESET_TIMEOUT = int(os.getenv("PASSWORD_RESET_TIMEOUT", "1800"))
 SUPPORT_WHATSAPP_URL = os.getenv("SUPPORT_WHATSAPP_URL", "").strip()
 SUPPORT_FACEBOOK_URL = os.getenv("SUPPORT_FACEBOOK_URL", "").strip()

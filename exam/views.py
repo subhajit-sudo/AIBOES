@@ -10,7 +10,6 @@ from functools import wraps
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.core.cache import cache
-from django.core.mail import send_mail
 from django.contrib.auth.hashers import check_password, make_password
 from django.http import JsonResponse
 from django.shortcuts import render
@@ -19,6 +18,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from .db import get_db, new_id
+from .emailing import send_password_reset_email
 from .passwords import MAX_PASSWORD_LENGTH, password_policy_error
 
 logger = logging.getLogger(__name__)
@@ -377,15 +377,14 @@ def password_reset_request(request):
     })
     base_url = settings.PUBLIC_BASE_URL or request.build_absolute_uri("/").rstrip("/")
     reset_url = f"{base_url}/#reset={token}"
-    message = (
-        f"Hello {user.get('name') or 'there'},\n\n"
-        "We received a request to reset your RERF workspace password. Use the link below to choose a new password.\n\n"
-        f"{reset_url}\n\n"
-        f"This link expires in {max(1, settings.PASSWORD_RESET_TIMEOUT // 60)} minutes and can be used once. "
-        "If you did not request this change, you can ignore this email."
-    )
     try:
-        send_mail("Reset your RERF workspace password", message, settings.DEFAULT_FROM_EMAIL, [user["email"]], fail_silently=False)
+        send_password_reset_email(
+            recipient=user["email"],
+            recipient_name=user.get("name") or "there",
+            reset_url=reset_url,
+            expires_in_minutes=max(1, settings.PASSWORD_RESET_TIMEOUT // 60),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+        )
     except Exception:
         logger.exception("Password reset email could not be sent")
         database.password_resets.delete_one({"token_hash": token_hash})
