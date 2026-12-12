@@ -608,6 +608,33 @@ def dashboard(request):
     my_results = [result_public(s, database) for s in visible_submissions]
     trend_records = submissions if user.get("role") in ["admin", "faculty"] else [record for record in submissions if record.get("student_id") == user["id"]]
     trend = [round(100 * record.get("score", 0) / record["total"]) for record in reversed(trend_records) if record.get("total")]
+    support_queue = []
+    if user.get("role") in ["admin", "faculty"]:
+        attempts_by_student = {}
+        for submission in submissions:
+            if submission.get("total"):
+                attempts_by_student.setdefault(submission.get("student_id"), []).append(submission)
+        active_students = database.users.find(
+            {"role": "student", "$or": [{"status": "active"}, {"status": {"$exists": False}}]},
+            {"id": 1, "name": 1, "student_id": 1},
+        )
+        for student in active_students:
+            recent_attempts = attempts_by_student.get(student["id"], [])[:3]
+            percentages = [round(100 * item.get("score", 0) / item["total"]) for item in recent_attempts]
+            if len(percentages) < 2:
+                continue
+            recent_average = round(sum(percentages) / len(percentages))
+            if recent_average < 60:
+                support_queue.append({
+                    "id": student["id"],
+                    "student": student.get("name", "Student"),
+                    "student_id": student.get("student_id", "—"),
+                    "recent_average": recent_average,
+                    "recent_attempts": len(percentages),
+                    "latest_percentage": percentages[0],
+                })
+        support_queue.sort(key=lambda item: (item["recent_average"], item["student"].lower()))
+        support_queue = support_queue[:5]
     alerts_count = database.alerts.count_documents({})
     suspended_attempts = database.exam_sessions.count_documents({"$or": [{"suspended": True}, {"violation_count": {"$gte": PROCTOR_VIOLATION_LIMIT}}]}) if user.get("role") in ["admin", "faculty"] else 0
     stats = {
@@ -619,7 +646,7 @@ def dashboard(request):
         own = [record for record in submissions if record.get("student_id") == user["id"]]
         own_scores = [100 * record.get("score", 0) / record["total"] for record in own if record.get("total")]
         stats = {"average": round(sum(own_scores) / max(1, len(own_scores))), "submissions": len(own), "alerts": database.alerts.count_documents({"student_id": user["id"]})}
-    return JsonResponse({"user": public_user(user), "stats": stats, "upcoming": upcoming, "recent": recent, "my_results": my_results, "trend": trend[-12:]})
+    return JsonResponse({"user": public_user(user), "stats": stats, "upcoming": upcoming, "recent": recent, "my_results": my_results, "trend": trend[-12:], "support_queue": support_queue})
 
 
 @api

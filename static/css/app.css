@@ -113,3 +113,26 @@
 .admin-form-section strong{font-size:9px}
 .admin-form-section small{color:#929daf;font-size:8px;font-weight:400}
 .exam-card-expiry{margin:5px 0 0;color:#8894a7;font-size:8px}.exam-expiry-note{margin:-6px 0 10px;color:#8994a7;font-size:9px;text-align:center}
+.dashboard-insight-card{margin-top:15px;padding:16px 18px}
+.dashboard-insight-card--student{display:flex;align-items:center;gap:12px;border-color:#e5e9fb;background:linear-gradient(110deg,#fff,#f7f8ff)}
+.dashboard-insight-icon{width:36px;height:36px;flex:none;border-radius:10px;display:grid;place-items:center;background:#e9edff;color:#667dde}
+.dashboard-insight-copy{flex:1;min-width:0}
+.dashboard-insight-copy h2,.dashboard-insight-heading h2{margin:5px 0 4px;color:#34435a;font-family:var(--display);font-size:13px;letter-spacing:-.02em}
+.dashboard-insight-copy p{margin:0;color:#8793a7;font-size:9px;line-height:1.5}
+.dashboard-insight-card--staff .dashboard-insight-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.dashboard-insight-heading h2{margin-bottom:0}
+.insight-count{padding:5px 8px;border-radius:7px;background:#eef1ff;color:#6379d7;font-size:9px;font-weight:700}
+.support-review-list{display:grid;gap:7px}
+.support-review-row{display:flex;align-items:center;gap:9px;min-width:0;padding:8px 9px;border:1px solid #edf0f5;border-radius:8px;background:#fff}
+.support-review-avatar{width:29px;height:29px;flex:none;border-radius:9px;display:grid;place-items:center;background:#eef1ff;color:#6178db;font-size:9px;font-weight:700}
+.support-review-person{flex:1;min-width:0}
+.support-review-person strong,.support-review-person small,.support-review-score strong,.support-review-score small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.support-review-person strong{color:#45536a;font-size:9px}
+.support-review-person small,.support-review-score small{margin-top:3px;color:#929daf;font-size:7px}
+.support-review-score{text-align:right}
+.support-review-score strong{color:#c48336;font-size:10px}
+.support-review-empty{padding:12px;border:1px dashed #e4e9f1;border-radius:8px;text-align:center}
+.support-review-empty strong{color:#526079;font-size:9px}
+.support-review-empty p,.support-review-note{margin:4px 0 0;color:#929daf;font-size:8px;line-height:1.45}
+.support-review-note{margin-top:10px}
+@media(max-width:700px){.dashboard-insight-card--student{align-items:flex-start;flex-wrap:wrap;padding:13px}.dashboard-insight-copy{flex:1 1 calc(100% - 50px)}.dashboard-insight-card--student>.button{margin-left:48px}.support-review-row{flex-wrap:wrap}.support-review-person{flex-basis:calc(100% - 50px)}.support-review-score{margin-left:38px;text-align:left}.support-review-row>.button{margin-left:auto}}
