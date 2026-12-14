@@ -7,7 +7,7 @@ from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from pymongo import MongoClient
 
-IDENTITY_COLLECTIONS = ("users", "auth_sessions", "password_resets")
+IDENTITY_COLLECTIONS = ("users", "auth_sessions", "password_resets", "workspace_settings", "security_events")
 ACADEMIC_COLLECTIONS = ("exams", "exam_sessions", "submissions", "alerts")
 
 
@@ -30,6 +30,8 @@ def get_db():
         users=identity_db.users,
         auth_sessions=identity_db.auth_sessions,
         password_resets=identity_db.password_resets,
+        workspace_settings=identity_db.workspace_settings,
+        security_events=identity_db.security_events,
         exams=academic_db.exams,
         exam_sessions=academic_db.exam_sessions,
         submissions=academic_db.submissions,
@@ -41,6 +43,10 @@ def ensure_indexes(identity_db, academic_db):
     identity_db.users.create_index("email", unique=True)
     identity_db.auth_sessions.create_index("id", unique=True)
     identity_db.auth_sessions.create_index("expires_at", expireAfterSeconds=0)
+    identity_db.security_events.create_index([("created_at", -1)])
+    identity_db.security_events.create_index("id", unique=True)
+    identity_db.security_events.create_index([("actor_id", 1), ("created_at", -1)])
+    identity_db.security_events.create_index([("subject_id", 1), ("created_at", -1)])
     identity_db.password_resets.create_index("token_hash", unique=True)
     identity_db.password_resets.create_index("challenge_hash", unique=True, sparse=True)
     identity_db.password_resets.create_index("expires_at", expireAfterSeconds=0)

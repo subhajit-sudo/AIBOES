@@ -23,6 +23,53 @@ from .passwords import MAX_PASSWORD_LENGTH, password_policy_error
 
 logger = logging.getLogger(__name__)
 PROCTOR_VIOLATION_LIMIT = 3
+PROCTOR_ALERT_MESSAGES = {
+    "face_missing": "Face was not visible during the examination",
+    "multiple_faces": "Multiple faces were detected during the examination",
+    "tab_hidden": "The examination tab moved to the background",
+    "fullscreen_exit": "Fullscreen mode was exited during the examination",
+    "clipboard_attempt": "A copy, cut, paste, or print shortcut was used during the examination",
+    "context_menu": "The context menu was opened during the examination",
+    "camera_stopped": "The camera feed ended during the examination",
+}
+SECURITY_EVENT_LABELS = {
+    "sign_in": "Signed in",
+    "password_changed": "Password changed",
+    "password_reset": "Password reset",
+    "session_revoked": "Ended a sign-in session",
+    "sessions_revoked": "Ended other sign-in sessions",
+    "account_sessions_revoked": "Administrator ended account sessions",
+    "account_created": "Account created",
+    "account_deleted": "Account removed",
+    "account_suspended": "Account access suspended",
+    "account_reactivated": "Account access restored",
+    "account_password_changed": "Staff changed account password",
+    "account_security_changed": "Staff updated account security",
+    "proctoring_cleared": "Cleared proctoring alerts",
+    "proctoring_reenabled": "Re-enabled a proctored examination",
+}
+DEFAULT_WORKSPACE_SETTINGS = {
+    "allow_student_registration": True,
+    "default_exam_duration": 45,
+    "default_question_points": 1,
+    "proctor_violation_limit": PROCTOR_VIOLATION_LIMIT,
+}
+
+
+def get_workspace_settings(database):
+    stored = database.workspace_settings.find_one({"_id": "workspace"}) or {}
+    values = dict(DEFAULT_WORKSPACE_SETTINGS)
+    if isinstance(stored.get("allow_student_registration"), bool):
+        values["allow_student_registration"] = stored["allow_student_registration"]
+    for key, minimum, maximum in (
+        ("default_exam_duration", 10, 240),
+        ("default_question_points", 1, 100),
+        ("proctor_violation_limit", 1, 10),
+    ):
+        value = whole_number(stored.get(key))
+        if value is not None and minimum <= value <= maximum:
+            values[key] = value
+    return values
 
 
 def api(view):
@@ -95,13 +142,20 @@ def current_user(request, database):
         return None
     if session_version != user_version:
         return None
-    active_session = database.auth_sessions.find_one({
+    now = datetime.now(timezone.utc)
+    session_filter = {
         "id": session_id,
         "user_id": user_id,
         "auth_version": user_version,
-        "expires_at": {"$gt": datetime.now(timezone.utc)},
-    }, {"_id": 1})
-    return user if active_session else None
+        "expires_at": {"$gt": now},
+    }
+    active_session = database.auth_sessions.find_one(session_filter, {"_id": 0, "last_seen_at": 1})
+    if not active_session:
+        return None
+    last_seen_at = as_utc_datetime(active_session.get("last_seen_at"))
+    if not last_seen_at or (now - last_seen_at).total_seconds() >= 60:
+        database.auth_sessions.update_one(session_filter, {"$set": {"last_seen_at": now}})
+    return user
 
 
 def increment_login_counter(key, timeout):
@@ -145,8 +199,10 @@ def establish_session(request, database, user, remember_me=False):
         "user_id": user["id"],
         "auth_version": auth_version,
         "created_at": now,
+        "last_seen_at": now,
         "expires_at": now + timedelta(seconds=settings.SESSION_COOKIE_AGE),
     })
+    record_security_event(database, user["id"], "sign_in", user["id"])
     if previous_session_id and previous_user_id:
         database.auth_sessions.delete_one({"id": previous_session_id, "user_id": previous_user_id})
     request.session.flush()
@@ -154,6 +210,24 @@ def establish_session(request, database, user, remember_me=False):
     request.session["auth_version"] = auth_version
     request.session["session_id"] = session_id
     request.session.set_expiry(settings.SESSION_COOKIE_AGE if remember_me else 0)
+
+
+def record_security_event(database, actor_id, kind, subject_id=None, session_count=None, subject_name=None):
+    event = {
+        "id": new_id("sec"),
+        "actor_id": actor_id,
+        "subject_id": subject_id or actor_id,
+        "kind": kind,
+        "created_at": datetime.now(timezone.utc),
+    }
+    if session_count is not None:
+        event["session_count"] = int(session_count)
+    if subject_name:
+        event["subject_name"] = str(subject_name)[:120]
+    try:
+        database.security_events.insert_one(event)
+    except PyMongoError:
+        logger.exception("Security event could not be recorded")
 
 
 def require_user(request, database, role=None):
@@ -253,6 +327,7 @@ def exam_public(exam, user=None, database=None):
         "id": exam["id"], "title": exam["title"], "subject": exam.get("subject", "General"),
         "duration": exam.get("duration", 30), "start_at": iso(exam.get("start_at")), "expires_at": iso(exam_expiry(exam)),
         "status": status, "can_resume": can_resume, "question_count": len(exam.get("questions", [])),
+        "shuffle_questions": bool(exam.get("shuffle_questions", False)), "shuffle_options": bool(exam.get("shuffle_options", False)),
         "total_points": sum(question.get("points", 1) for question in exam.get("questions", [])),
         "created_at": iso(exam.get("created_at")), "completed": bool(submissions),
         "score": submissions.get("score") if submissions else None,
@@ -294,6 +369,10 @@ def normalize_exam_payload(payload):
     except (TypeError, ValueError):
         return None, JsonResponse({"error": "Check the duration, start date, and optional expiry date."}, status=400)
     questions = payload.get("questions", [])
+    shuffle_questions = payload.get("shuffle_questions", False)
+    shuffle_options = payload.get("shuffle_options", False)
+    if not isinstance(shuffle_questions, bool) or not isinstance(shuffle_options, bool):
+        return None, JsonResponse({"error": "Choose valid question and answer shuffling settings."}, status=400)
     if not 3 <= len(title) <= 120 or not 1 <= len(subject) <= 80 or not 1 <= duration <= 360 or not isinstance(questions, list) or not 1 <= len(questions) <= 200:
         return None, JsonResponse({"error": "Use a title up to 120 characters, a subject up to 80 characters, a duration from 1 to 360 minutes, and 1 to 200 questions."}, status=400)
     if expires_at and expires_at <= start_at:
@@ -316,7 +395,43 @@ def normalize_exam_payload(payload):
         if not 0 <= answer < len(options) or not 1 <= points <= 1000:
             return None, JsonResponse({"error": "Choose a correct option and set points from 1 to 1000."}, status=400)
         normalized.append({"prompt": prompt, "options": options, "answer": answer, "points": points})
-    return {"title": title, "subject": subject, "duration": duration, "start_at": start_at, "expires_at": expires_at, "questions": normalized}, None
+    return {"title": title, "subject": subject, "duration": duration, "start_at": start_at, "expires_at": expires_at, "questions": normalized, "shuffle_questions": shuffle_questions, "shuffle_options": shuffle_options}, None
+
+
+def attempt_question_layout(exam_session, exam):
+    questions = exam.get("questions", [])
+    count = len(questions)
+    order = exam_session.get("question_order")
+    if not isinstance(order, list) or len(order) != count or any(type(value) is not int for value in order) or set(order) != set(range(count)):
+        order = list(range(count))
+    stored_option_orders = exam_session.get("option_orders")
+    option_orders = []
+    for display_index, question_index in enumerate(order):
+        option_count = len(questions[question_index].get("options", []))
+        option_order = stored_option_orders[display_index] if isinstance(stored_option_orders, list) and display_index < len(stored_option_orders) else None
+        if not isinstance(option_order, list) or len(option_order) != option_count or any(type(value) is not int for value in option_order) or set(option_order) != set(range(option_count)):
+            option_order = list(range(option_count))
+        option_orders.append(option_order)
+    return order, option_orders
+
+
+def ensure_attempt_question_layout(database, exam_session, exam):
+    if "question_order" not in exam_session or "option_orders" not in exam_session:
+        question_order = list(range(len(exam.get("questions", []))))
+        if exam.get("shuffle_questions"):
+            secrets.SystemRandom().shuffle(question_order)
+        option_orders = []
+        for question_index in question_order:
+            option_order = list(range(len(exam["questions"][question_index].get("options", []))))
+            if exam.get("shuffle_options"):
+                secrets.SystemRandom().shuffle(option_order)
+            option_orders.append(option_order)
+        database.exam_sessions.update_one(
+            {"exam_id": exam["id"], "student_id": exam_session["student_id"], "question_order": {"$exists": False}},
+            {"$set": {"question_order": question_order, "option_orders": option_orders}},
+        )
+        exam_session = database.exam_sessions.find_one({"exam_id": exam["id"], "student_id": exam_session["student_id"]}) or exam_session
+    return exam_session
 
 
 @require_GET
@@ -335,7 +450,7 @@ def session(request):
     user = current_user(request, database)
     if request.session.get("user_id") and not user:
         request.session.flush()
-    return JsonResponse({"user": public_user(user)})
+    return JsonResponse({"user": public_user(user), "allow_student_registration": get_workspace_settings(database)["allow_student_registration"]})
 
 
 PASSWORD_RESET_MESSAGE = "If an active account exists for that email, a one-time code will arrive shortly."
@@ -469,6 +584,7 @@ def password_reset_confirm(request):
         return JsonResponse({"error": INVALID_RESET_MESSAGE}, status=400)
     database.auth_sessions.delete_many({"user_id": user["id"]})
     database.password_resets.delete_many({"user_id": user["id"]})
+    record_security_event(database, user["id"], "password_reset", user["id"])
     return JsonResponse({"message": "Your password has been updated. Sign in with your new password."})
 
 
@@ -522,6 +638,8 @@ def register(request):
     if policy_error:
         return JsonResponse({"error": policy_error}, status=400)
     database = get_db()
+    if not get_workspace_settings(database)["allow_student_registration"]:
+        return JsonResponse({"error": "Student self-registration is currently closed. Contact your faculty administrator for an account."}, status=403)
     user = {"id": new_id("usr"), "name": name, "email": email, "password": make_password(password), "role": "student", "status": "active", "auth_version": 0, "student_id": f"STU-{datetime.now().year}-{new_id('')[-5:].upper()}", "created_at": datetime.now(timezone.utc)}
     try:
         database.users.insert_one(user)
@@ -580,7 +698,145 @@ def profile(request):
             {"id": request.session["session_id"], "user_id": user["id"]},
             {"$set": {"auth_version": int(updated.get("auth_version", 0))}},
         )
+        record_security_event(database, user["id"], "password_changed", user["id"])
     return JsonResponse({"user": public_user(updated)})
+
+
+@api
+@require_http_methods(["GET", "POST"])
+def security_center(request):
+    database = get_db()
+    user, error = require_user(request, database)
+    if error:
+        return error
+    now = datetime.now(timezone.utc)
+    current_session_id = request.session.get("session_id")
+
+    if request.method == "POST":
+        payload = body_json(request)
+        if not payload:
+            return JsonResponse({"error": "Choose a session security action."}, status=400)
+        action = str(payload.get("action", ""))
+        if action == "revoke_session":
+            session_id = str(payload.get("session_id", "")).strip()
+            if not session_id or len(session_id) > 128:
+                return JsonResponse({"error": "Choose a valid sign-in session."}, status=400)
+            target_session = database.auth_sessions.find_one({"id": session_id, "expires_at": {"$gt": now}})
+            if not target_session:
+                return JsonResponse({"error": "This sign-in session has already ended or expired."}, status=404)
+            if target_session.get("id") == current_session_id:
+                return JsonResponse({"error": "Use Sign out to end the session you are using now."}, status=409)
+            if target_session.get("user_id") != user["id"] and user.get("role") != "admin":
+                return JsonResponse({"error": "Only an administrator can end another account’s session."}, status=403)
+            revoked = database.auth_sessions.delete_one({"id": session_id, "user_id": target_session["user_id"]}).deleted_count
+            if revoked:
+                record_security_event(database, user["id"], "session_revoked", target_session["user_id"], revoked)
+            return JsonResponse({"ok": True, "revoked": revoked})
+        if action == "revoke_others":
+            revoked = database.auth_sessions.delete_many({"user_id": user["id"], "id": {"$ne": current_session_id}}).deleted_count
+            if revoked:
+                record_security_event(database, user["id"], "sessions_revoked", user["id"], revoked)
+            return JsonResponse({"ok": True, "revoked": revoked})
+        if action == "revoke_user_sessions":
+            if user.get("role") != "admin":
+                return JsonResponse({"error": "Only an administrator can end all sessions for another account."}, status=403)
+            target_user_id = str(payload.get("user_id", "")).strip()
+            if not target_user_id or len(target_user_id) > 128:
+                return JsonResponse({"error": "Choose a valid account."}, status=400)
+            target_user = database.users.find_one({"id": target_user_id})
+            if not target_user:
+                return JsonResponse({"error": "Account not found."}, status=404)
+            if target_user_id == user["id"]:
+                revoked = database.auth_sessions.delete_many({"user_id": user["id"], "id": {"$ne": current_session_id}}).deleted_count
+                kind = "sessions_revoked"
+            else:
+                database.users.update_one({"id": target_user_id}, {"$inc": {"auth_version": 1}})
+                revoked = database.auth_sessions.delete_many({"user_id": target_user_id}).deleted_count
+                kind = "account_sessions_revoked"
+            if revoked:
+                record_security_event(database, user["id"], kind, target_user_id, revoked)
+            return JsonResponse({"ok": True, "revoked": revoked})
+        return JsonResponse({"error": "Choose a supported session security action."}, status=400)
+
+    if user.get("role") == "admin":
+        session_records = list(database.auth_sessions.find({"expires_at": {"$gt": now}}).sort("last_seen_at", -1).limit(201))
+        workspace_sessions_truncated = len(session_records) > 200
+        session_records = session_records[:200]
+        user_ids = {record.get("user_id") for record in session_records if record.get("user_id")}
+        accounts = {account["id"]: account for account in database.users.find({"id": {"$in": list(user_ids)}}, {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "status": 1, "auth_version": 1})}
+    else:
+        session_records = list(database.auth_sessions.find({"user_id": user["id"], "expires_at": {"$gt": now}}).sort("last_seen_at", -1))
+        workspace_sessions_truncated = False
+        accounts = {user["id"]: user}
+
+    sessions = []
+    for record in session_records:
+        account = accounts.get(record.get("user_id"))
+        if not account or account.get("status", "active") != "active" or int(record.get("auth_version", 0)) != int(account.get("auth_version", 0)):
+            continue
+        sessions.append({
+            "id": record.get("id"),
+            "user_id": account["id"],
+            "name": account.get("name", "Account"),
+            "email": account.get("email", ""),
+            "role": account.get("role", "student"),
+            "is_current": record.get("id") == current_session_id,
+            "created_at": iso(record.get("created_at")),
+            "last_seen_at": iso(record.get("last_seen_at") or record.get("created_at")),
+        })
+
+    if user.get("role") == "admin":
+        event_records = list(database.security_events.find().sort("created_at", -1).limit(30))
+    else:
+        event_records = list(database.security_events.find({"$or": [{"actor_id": user["id"]}, {"subject_id": user["id"]}]}).sort("created_at", -1).limit(20))
+    event_user_ids = {value for event in event_records for value in (event.get("actor_id"), event.get("subject_id")) if value}
+    event_accounts = {account["id"]: account for account in database.users.find({"id": {"$in": list(event_user_ids)}}, {"_id": 0, "id": 1, "name": 1})}
+    events = [{
+        "id": event.get("id"),
+        "label": SECURITY_EVENT_LABELS.get(event.get("kind"), "Security activity"),
+        "actor": event_accounts.get(event.get("actor_id"), {}).get("name", "Account"),
+        "subject": event.get("subject_name") or event_accounts.get(event.get("subject_id"), {}).get("name", "Account"),
+        "session_count": int(event.get("session_count", 0)),
+        "created_at": iso(event.get("created_at")),
+    } for event in event_records]
+    return JsonResponse({"sessions": sessions, "events": events, "workspace_scope": user.get("role") == "admin", "workspace_sessions_truncated": workspace_sessions_truncated})
+
+
+@api
+@require_http_methods(["GET", "PUT"])
+def workspace_settings(request):
+    database = get_db()
+    user, error = require_staff(request, database)
+    if error:
+        return error
+    if request.method == "GET":
+        return JsonResponse({"settings": get_workspace_settings(database)})
+    if user.get("role") != "admin":
+        return JsonResponse({"error": "Only an administrator can change workspace settings."}, status=403)
+    payload = body_json(request)
+    if payload is None:
+        return JsonResponse({"error": "Enter valid workspace settings."}, status=400)
+    if not isinstance(payload.get("allow_student_registration"), bool):
+        return JsonResponse({"error": "Choose whether student self-registration is enabled."}, status=400)
+    duration = whole_number(payload.get("default_exam_duration"))
+    points = whole_number(payload.get("default_question_points"))
+    warning_limit = whole_number(payload.get("proctor_violation_limit"))
+    if duration is None or not 10 <= duration <= 240:
+        return JsonResponse({"error": "Default exam duration must be between 10 and 240 minutes."}, status=400)
+    if points is None or not 1 <= points <= 100:
+        return JsonResponse({"error": "Default question points must be between 1 and 100."}, status=400)
+    if warning_limit is None or not 1 <= warning_limit <= 10:
+        return JsonResponse({"error": "The proctor warning limit must be between 1 and 10."}, status=400)
+    values = {
+        "allow_student_registration": payload["allow_student_registration"],
+        "default_exam_duration": duration,
+        "default_question_points": points,
+        "proctor_violation_limit": warning_limit,
+        "updated_at": datetime.now(timezone.utc),
+        "updated_by": user["id"],
+    }
+    database.workspace_settings.update_one({"_id": "workspace"}, {"$set": values}, upsert=True)
+    return JsonResponse({"settings": get_workspace_settings(database)})
 
 
 @api
@@ -590,6 +846,7 @@ def dashboard(request):
     user, error = require_user(request, database)
     if error:
         return error
+    workspace_settings = get_workspace_settings(database)
     exams = list(database.exams.find().sort("start_at", 1))
     submissions = list(database.submissions.find().sort("submitted_at", -1))
     students_count = database.users.count_documents({"role": "student"})
@@ -636,7 +893,7 @@ def dashboard(request):
         support_queue.sort(key=lambda item: (item["recent_average"], item["student"].lower()))
         support_queue = support_queue[:5]
     alerts_count = database.alerts.count_documents({})
-    suspended_attempts = database.exam_sessions.count_documents({"$or": [{"suspended": True}, {"violation_count": {"$gte": PROCTOR_VIOLATION_LIMIT}}]}) if user.get("role") in ["admin", "faculty"] else 0
+    suspended_attempts = database.exam_sessions.count_documents({"$or": [{"suspended": True}, {"violation_count": {"$gte": workspace_settings["proctor_violation_limit"]}}]}) if user.get("role") in ["admin", "faculty"] else 0
     stats = {
         "students": students_count, "faculty": faculty_count, "exams": active_exams, "average": avg_score,
         "completion": round(len(submissions) / max(1, len(exams) * max(1, students_count)) * 100),
@@ -697,13 +954,24 @@ def exam_detail(request, exam_id):
             if exam_is_expired(exam) and not valid_existing_attempt(attempt, exam):
                 return JsonResponse({"error": "This examination has expired and can no longer be started."}, status=410)
             can_read_questions = valid_existing_attempt(attempt, exam)
+            if can_read_questions:
+                attempt = ensure_attempt_question_layout(database, attempt, exam)
         else:
             can_read_questions = True
         questions = []
-        for question in exam.get("questions", []) if can_read_questions else []:
-            item = {"prompt": question.get("prompt", ""), "options": question.get("options", []), "points": question.get("points", 1)}
+        if user.get("role") == "student" and can_read_questions:
+            question_order, option_orders = attempt_question_layout(attempt, exam)
+        else:
+            question_order = list(range(len(exam.get("questions", []))))
+            option_orders = [list(range(len(question.get("options", [])))) for question in exam.get("questions", [])]
+        for display_index, question_index in enumerate(question_order if can_read_questions else []):
+            question = exam.get("questions", [])[question_index]
+            options = question.get("options", [])
+            display_options = [options[option_index] for option_index in option_orders[display_index]]
+            item = {"prompt": question.get("prompt", ""), "options": display_options, "points": question.get("points", 1)}
             if user.get("role") in ["admin", "faculty"]:
-                item["answer"] = question.get("answer", 0)
+                answer_index = whole_number(question.get("answer"))
+                item["answer"] = option_orders[display_index].index(answer_index) if answer_index in option_orders[display_index] else 0
             questions.append(item)
         return JsonResponse({"exam": exam_public(exam, user, database), "questions": questions, "already_submitted": bool(existing)})
 
@@ -737,6 +1005,7 @@ def submit_exam(request, exam_id):
     user, error = require_user(request, database, "student")
     if error:
         return error
+    warning_limit = get_workspace_settings(database)["proctor_violation_limit"]
     exam = database.exams.find_one({"id": exam_id})
     if not exam:
         return JsonResponse({"error": "Examination not found."}, status=404)
@@ -751,14 +1020,31 @@ def submit_exam(request, exam_id):
         return JsonResponse({"error": "This examination attempt did not start within its scheduled window."}, status=409)
     if exam_is_expired(exam) and not session_started_before_expiry(exam_session, exam):
         return JsonResponse({"error": "This examination has expired and this attempt cannot be submitted."}, status=410)
-    if exam_session.get("suspended") or int(exam_session.get("violation_count", 0)) >= PROCTOR_VIOLATION_LIMIT:
-        return JsonResponse({"error": "This examination is suspended after three proctoring warnings. Contact faculty for a review.", "suspended": True, "violation_count": int(exam_session.get("violation_count", PROCTOR_VIOLATION_LIMIT))}, status=423)
+    if exam_session.get("suspended") or int(exam_session.get("violation_count", 0)) >= warning_limit:
+        return JsonResponse({"error": f"This examination is suspended after {warning_limit} proctoring warnings. Contact faculty for a review.", "suspended": True, "violation_count": int(exam_session.get("violation_count", warning_limit)), "threshold": warning_limit}, status=423)
     payload = body_json(request)
     if not payload or not isinstance(payload.get("answers"), list):
         return JsonResponse({"error": "Your answers could not be read."}, status=400)
     answers = payload["answers"]
     questions = exam.get("questions", [])
-    score = sum(question.get("points", 1) for index, question in enumerate(questions) if index < len(answers) and str(answers[index]) == str(question.get("answer")))
+    if len(answers) != len(questions):
+        return JsonResponse({"error": "The submitted answers do not match this examination."}, status=400)
+    question_order, option_orders = attempt_question_layout(exam_session, exam)
+    canonical_answers = [None] * len(questions)
+    score = 0
+    for display_index, raw_answer in enumerate(answers):
+        if raw_answer is None:
+            continue
+        answer_index = whole_number(raw_answer)
+        options = questions[question_order[display_index]].get("options", [])
+        if answer_index is None or not 0 <= answer_index < len(option_orders[display_index]):
+            return JsonResponse({"error": "One or more submitted answer choices are invalid."}, status=400)
+        canonical_question_index = question_order[display_index]
+        canonical_answer = option_orders[display_index][answer_index]
+        canonical_answers[canonical_question_index] = canonical_answer
+        question = questions[canonical_question_index]
+        if str(canonical_answer) == str(question.get("answer")):
+            score += question.get("points", 1)
     total = sum(question.get("points", 1) for question in questions)
     started_at = as_utc_datetime(exam_session.get("started_at"))
     if started_at is None:
@@ -768,7 +1054,7 @@ def submit_exam(request, exam_id):
     duration_seconds = int(exam.get("duration", 30)) * 60
     if elapsed > duration_seconds:
         return JsonResponse({"error": "The examination time limit has elapsed. Late answers cannot be submitted."}, status=410)
-    record = {"id": new_id("sub"), "student_id": user["id"], "exam_id": exam_id, "answers": answers[:len(questions)], "score": score, "total": total, "submitted_at": now, "time_taken": min(duration_seconds, elapsed), "alerts": database.alerts.count_documents({"exam_id": exam_id, "student_id": user["id"]})}
+    record = {"id": new_id("sub"), "student_id": user["id"], "exam_id": exam_id, "answers": canonical_answers, "score": score, "total": total, "submitted_at": now, "time_taken": min(duration_seconds, elapsed), "alerts": database.alerts.count_documents({"exam_id": exam_id, "student_id": user["id"]})}
     try:
         database.submissions.insert_one(record)
     except DuplicateKeyError:
@@ -783,6 +1069,7 @@ def start_exam(request, exam_id):
     user, error = require_user(request, database, "student")
     if error:
         return error
+    warning_limit = get_workspace_settings(database)["proctor_violation_limit"]
     exam = database.exams.find_one({"id": exam_id})
     if not exam or exam.get("status") == "completed":
         return JsonResponse({"error": "This examination is closed or unavailable."}, status=404)
@@ -810,11 +1097,12 @@ def start_exam(request, exam_id):
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
+    exam_session = ensure_attempt_question_layout(database, exam_session, exam)
     violation_count = int(exam_session.get("violation_count", 0))
-    if exam_session.get("suspended") or violation_count >= PROCTOR_VIOLATION_LIMIT:
+    if exam_session.get("suspended") or violation_count >= warning_limit:
         database.exam_sessions.update_one({"exam_id": exam_id, "student_id": user["id"]}, {"$set": {"suspended": True}})
-        return JsonResponse({"error": "This examination is suspended after three proctoring warnings. Contact faculty for a review.", "suspended": True, "violation_count": violation_count}, status=423)
-    return JsonResponse({"started_at": iso(exam_session["started_at"]), "duration": exam.get("duration", 30), "violation_count": violation_count, "suspended": False})
+        return JsonResponse({"error": f"This examination is suspended after {warning_limit} proctoring warnings. Contact faculty for a review.", "suspended": True, "violation_count": violation_count, "threshold": warning_limit}, status=423)
+    return JsonResponse({"started_at": iso(exam_session["started_at"]), "duration": exam.get("duration", 30), "violation_count": violation_count, "threshold": warning_limit, "suspended": False})
 
 
 @api
@@ -845,6 +1133,7 @@ def students(request):
         database.users.insert_one(student)
     except DuplicateKeyError:
         return JsonResponse({"error": "A student with this email already exists."}, status=409)
+    record_security_event(database, user["id"], "account_created", student["id"], subject_name=student["name"])
     return JsonResponse({"student": public_user(student)}, status=201)
 
 
@@ -859,6 +1148,7 @@ def student_detail(request, student_id):
     if not student:
         return JsonResponse({"error": "Student not found."}, status=404)
     if request.method == "DELETE":
+        record_security_event(database, user["id"], "account_deleted", student_id, subject_name=student.get("name"))
         database.submissions.delete_many({"student_id": student_id})
         database.exam_sessions.delete_many({"student_id": student_id})
         database.alerts.delete_many({"student_id": student_id})
@@ -888,6 +1178,10 @@ def student_detail(request, student_id):
         database.users.update_one({"id": student_id, "role": "student"}, {"$set": updates})
     except DuplicateKeyError:
         return JsonResponse({"error": "An account with this email already exists."}, status=409)
+    status_changed = status != student.get("status", "active")
+    if new_password or status_changed:
+        kind = "account_security_changed" if new_password and status_changed else "account_password_changed" if new_password else "account_suspended" if status == "suspended" else "account_reactivated"
+        record_security_event(database, user["id"], kind, student_id, subject_name=name)
     return JsonResponse({"student": public_user(database.users.find_one({"id": student_id}))})
 
 
@@ -916,6 +1210,7 @@ def faculty(request):
         database.users.insert_one(member)
     except DuplicateKeyError:
         return JsonResponse({"error": "An account with this email already exists."}, status=409)
+    record_security_event(database, user["id"], "account_created", member["id"], subject_name=member["name"])
     return JsonResponse({"faculty": public_user(member)}, status=201)
 
 
@@ -942,6 +1237,7 @@ def create_admin(request):
         database.users.insert_one(admin)
     except DuplicateKeyError:
         return JsonResponse({"error": "An account with this email already exists."}, status=409)
+    record_security_event(database, user["id"], "account_created", admin["id"], subject_name=admin["name"])
     return JsonResponse({"admin": public_user(admin)}, status=201)
 
 
@@ -962,6 +1258,7 @@ def faculty_detail(request, faculty_id):
             active_admins = database.users.count_documents({"role": "admin", "status": {"$ne": "suspended"}})
             if active_admins <= 1:
                 return JsonResponse({"error": "The last active administrator cannot be removed."}, status=409)
+        record_security_event(database, user["id"], "account_deleted", faculty_id, subject_name=member.get("name"))
         database.users.delete_one({"id": faculty_id, "role": member["role"]})
         return JsonResponse({"ok": True})
     payload = body_json(request)
@@ -991,6 +1288,10 @@ def faculty_detail(request, faculty_id):
         database.users.update_one({"id": faculty_id, "role": member["role"]}, {"$set": updates})
     except DuplicateKeyError:
         return JsonResponse({"error": "An account with this email already exists."}, status=409)
+    status_changed = status != member.get("status", "active")
+    if new_password or status_changed:
+        kind = "account_security_changed" if new_password and status_changed else "account_password_changed" if new_password else "account_suspended" if status == "suspended" else "account_reactivated"
+        record_security_event(database, user["id"], kind, faculty_id, subject_name=name)
     updated = public_user(database.users.find_one({"id": faculty_id}))
     return JsonResponse({"admin" if member.get("role") == "admin" else "faculty": updated})
 
@@ -1123,10 +1424,12 @@ def proctor_alert(request):
     user, error = require_user(request, database)
     if error:
         return error
+    warning_limit = get_workspace_settings(database)["proctor_violation_limit"]
     if request.method == "DELETE":
         if user.get("role") not in ["admin", "faculty"]:
             return JsonResponse({"error": "Only faculty can clear proctoring activity."}, status=403)
         deleted = database.alerts.delete_many({}).deleted_count
+        record_security_event(database, user["id"], "proctoring_cleared")
         return JsonResponse({"ok": True, "deleted": deleted})
     if request.method == "GET":
         if user.get("role") not in ["admin", "faculty"]:
@@ -1138,49 +1441,72 @@ def proctor_alert(request):
             exam = database.exams.find_one({"id": record.get("exam_id")}) or {}
             session = database.exam_sessions.find_one({"exam_id": record.get("exam_id"), "student_id": record.get("student_id")}) or {}
             alerts.append({"id": record.get("id"), "student_id": record.get("student_id"), "exam_id": record.get("exam_id"), "student": student.get("name", "Student"), "exam": exam.get("title", "Examination"), "kind": record.get("kind", "activity"), "message": record.get("message", "Activity recorded"), "created_at": iso(record.get("created_at")), "violation_count": int(session.get("violation_count", 0)), "suspended": bool(session.get("suspended"))})
-        locked_sessions = database.exam_sessions.find({"$or": [{"suspended": True}, {"violation_count": {"$gte": PROCTOR_VIOLATION_LIMIT}}]}).sort("suspended_at", -1).limit(50)
+        locked_sessions = database.exam_sessions.find({"$or": [{"suspended": True}, {"violation_count": {"$gte": warning_limit}}]}).sort("suspended_at", -1).limit(50)
         suspended_sessions = []
         for session in locked_sessions:
             student = database.users.find_one({"id": session.get("student_id")}) or {}
             exam = database.exams.find_one({"id": session.get("exam_id")}) or {}
-            suspended_sessions.append({"student_id": session.get("student_id"), "exam_id": session.get("exam_id"), "student": student.get("name", "Student"), "exam": exam.get("title", "Examination"), "violation_count": int(session.get("violation_count", PROCTOR_VIOLATION_LIMIT)), "suspended_at": iso(session.get("suspended_at")), "can_resume": bool(exam) and valid_existing_attempt(session, exam)})
-        return JsonResponse({"alerts": alerts, "suspended_sessions": suspended_sessions})
+            suspended_sessions.append({"student_id": session.get("student_id"), "exam_id": session.get("exam_id"), "student": student.get("name", "Student"), "exam": exam.get("title", "Examination"), "violation_count": int(session.get("violation_count", warning_limit)), "suspended_at": iso(session.get("suspended_at")), "can_resume": bool(exam) and valid_existing_attempt(session, exam)})
+        return JsonResponse({"alerts": alerts, "suspended_sessions": suspended_sessions, "warning_limit": warning_limit})
     if user.get("role") != "student":
         return JsonResponse({"error": "Only students can submit proctoring events."}, status=403)
     payload = body_json(request)
     if not payload:
         return JsonResponse({"error": "Alert details are missing."}, status=400)
     exam_id = str(payload.get("exam_id", "")).strip()
-    if not database.exams.find_one({"id": exam_id}):
+    exam = database.exams.find_one({"id": exam_id})
+    if not exam:
         return JsonResponse({"error": "Examination not found."}, status=404)
+    if exam.get("status") == "completed":
+        return JsonResponse({"error": "This examination is closed."}, status=409)
     session_filter = {"exam_id": exam_id, "student_id": user["id"]}
-    if not database.exam_sessions.find_one(session_filter):
+    current_session = database.exam_sessions.find_one(session_filter)
+    if not current_session:
         return JsonResponse({"error": "Start this examination before sending proctoring alerts."}, status=409)
     if database.submissions.find_one({"exam_id": exam_id, "student_id": user["id"]}):
         return JsonResponse({"error": "This examination has already been submitted."}, status=409)
     kind = str(payload.get("kind", "")).strip()
-    if kind not in {"face_missing", "multiple_faces", "tab_hidden"}:
+    if kind not in PROCTOR_ALERT_MESSAGES:
         return JsonResponse({"error": "Choose a supported proctoring rule."}, status=400)
     now = datetime.now(timezone.utc)
+    started_at = as_utc_datetime(current_session.get("started_at"))
+    if not started_at or not session_started_after_start(current_session, exam):
+        return JsonResponse({"error": "This examination session is not valid."}, status=409)
+    if exam_is_expired(exam, now) and not session_started_before_expiry(current_session, exam):
+        return JsonResponse({"error": "This examination attempt is outside its scheduled window."}, status=410)
+    if (now - started_at).total_seconds() > int(exam.get("duration", 30)) * 60:
+        return JsonResponse({"error": "The examination time limit has elapsed."}, status=410)
+    cooldown_field = f"last_proctor_alert_{kind}_at"
+    cooldown_before = now - timedelta(seconds=4)
     session = database.exam_sessions.find_one_and_update(
-        {**session_filter, "suspended": {"$ne": True}, "$or": [{"violation_count": {"$lt": PROCTOR_VIOLATION_LIMIT}}, {"violation_count": {"$exists": False}}]},
-        {"$inc": {"violation_count": 1}, "$set": {"last_violation_at": now}},
+        {
+            **session_filter,
+            "suspended": {"$ne": True},
+            "$and": [
+                {"$or": [{"violation_count": {"$lt": warning_limit}}, {"violation_count": {"$exists": False}}]},
+                {"$or": [{cooldown_field: {"$lt": cooldown_before}}, {cooldown_field: {"$exists": False}}]},
+            ],
+        },
+        {"$inc": {"violation_count": 1}, "$set": {"last_violation_at": now, cooldown_field: now}},
         return_document=ReturnDocument.AFTER,
     )
     if not session:
         session = database.exam_sessions.find_one(session_filter) or {}
         count = int(session.get("violation_count", 0))
-        if count >= PROCTOR_VIOLATION_LIMIT or session.get("suspended"):
+        if count >= warning_limit or session.get("suspended"):
             database.exam_sessions.update_one(session_filter, {"$set": {"suspended": True, "suspended_at": session.get("suspended_at") or now}})
-            return JsonResponse({"ok": True, "violation_count": count, "threshold": PROCTOR_VIOLATION_LIMIT, "suspended": True})
+            return JsonResponse({"ok": True, "violation_count": count, "threshold": warning_limit, "suspended": True})
+        last_alert_at = as_utc_datetime(session.get(cooldown_field))
+        if last_alert_at and last_alert_at > cooldown_before:
+            return JsonResponse({"ok": True, "duplicate": True, "violation_count": count, "threshold": warning_limit, "suspended": False})
         return JsonResponse({"error": "The examination session is no longer active."}, status=409)
     count = int(session.get("violation_count", 0))
-    suspended = count >= PROCTOR_VIOLATION_LIMIT
+    suspended = count >= warning_limit
     if suspended:
         database.exam_sessions.update_one(session_filter, {"$set": {"suspended": True, "suspended_at": now}})
-    alert = {"id": new_id("alt"), "student_id": user["id"], "exam_id": exam_id, "kind": kind, "message": str(payload.get("message", kind.replace("_", " ").title()))[:240], "violation_number": count, "created_at": now}
+    alert = {"id": new_id("alt"), "student_id": user["id"], "exam_id": exam_id, "kind": kind, "message": PROCTOR_ALERT_MESSAGES[kind], "violation_number": count, "created_at": now}
     database.alerts.insert_one(alert)
-    return JsonResponse({"ok": True, "violation_count": count, "threshold": PROCTOR_VIOLATION_LIMIT, "suspended": suspended}, status=201)
+    return JsonResponse({"ok": True, "violation_count": count, "threshold": warning_limit, "suspended": suspended}, status=201)
 
 
 @api
@@ -1190,11 +1516,12 @@ def resume_proctor_session(request, exam_id, student_id):
     user, error = require_staff(request, database)
     if error:
         return error
+    warning_limit = get_workspace_settings(database)["proctor_violation_limit"]
     session_filter = {"exam_id": exam_id, "student_id": student_id}
     session = database.exam_sessions.find_one(session_filter)
     if not session:
         return JsonResponse({"error": "Examination session not found."}, status=404)
-    if not session.get("suspended") and int(session.get("violation_count", 0)) < PROCTOR_VIOLATION_LIMIT:
+    if not session.get("suspended") and int(session.get("violation_count", 0)) < warning_limit:
         return JsonResponse({"error": "This examination session is not suspended."}, status=409)
     if database.submissions.find_one({"exam_id": exam_id, "student_id": student_id}):
         return JsonResponse({"error": "This examination already has a submitted result."}, status=409)
@@ -1210,5 +1537,7 @@ def resume_proctor_session(request, exam_id, student_id):
     resumed_fields = {"suspended": False, "violation_count": 0, "started_at": now, "resumed_at": now}
     if not session.get("scheduled_started_at"):
         resumed_fields["scheduled_started_at"] = started_at
-    database.exam_sessions.update_one(session_filter, {"$set": resumed_fields, "$unset": {"suspended_at": "", "last_violation_at": ""}})
+    cooldown_fields = {f"last_proctor_alert_{kind}_at": "" for kind in PROCTOR_ALERT_MESSAGES}
+    database.exam_sessions.update_one(session_filter, {"$set": resumed_fields, "$unset": {"suspended_at": "", "last_violation_at": "", **cooldown_fields}})
+    record_security_event(database, user["id"], "proctoring_reenabled", student_id, subject_name=(database.users.find_one({"id": student_id}) or {}).get("name"))
     return JsonResponse({"ok": True, "started_at": iso(now), "violation_count": 0})

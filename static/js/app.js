@@ -37,8 +37,10 @@ function supportDestinations() {
   };
 }
 const csrf = document.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
-const state = { user: null, page: 'landing', resetToken: '', resetChallenge: '', authNotice: '', dashboard: null, exams: [], students: [], results: [], analytics: null, alerts: [], suspendedSessions: [], modal: '', editingExam: null, examFormDraft: null, questionDraft: [], editingStudent: null, editingFaculty: null, editingResult: null, exam: null, examQuestions: [], examStartedAt: 0, examDuration: 0, currentQuestion: 0, answers: [], videoStream: null, faceModel: null, monitorTimer: null, countdownTimer: null, lastAlerts: {}, proctorViolationCount: 0, pendingProctorEvents: 0, examSuspended: false, proctorSuspendReason: '', search: '', examFilter: 'all', resultsSort: 'newest', submitting: false, autoSubmitFailed: false, authError: '' };
+const state = { user: null, page: 'landing', animatePage: false, allowStudentRegistration: true, resetToken: '', resetChallenge: '', authNotice: '', dashboard: null, workspaceSettings: null, exams: [], students: [], results: [], analytics: null, alerts: [], suspendedSessions: [], securityCenter: { sessions: [], events: [] }, modal: '', editingExam: null, examFormDraft: null, questionDraft: [], editingStudent: null, editingFaculty: null, editingResult: null, exam: null, examQuestions: [], examStartedAt: 0, examDuration: 0, currentQuestion: 0, answers: [], videoStream: null, faceModel: null, monitorTimer: null, countdownTimer: null, lastAlerts: {}, proctorViolationCount: 0, proctorWarningLimit: 3, pendingProctorEvents: 0, examSuspended: false, proctorSuspendReason: '', search: '', examFilter: 'all', resultsSort: 'newest', submitting: false, autoSubmitFailed: false, authError: '' };
 const isStaff = () => ['admin', 'faculty'].includes(state.user?.role);
+const defaultQuestionPoints = () => Number(state.workspaceSettings?.default_question_points) || 1;
+const blankQuestion = () => ({ prompt: '', options: ['', '', '', ''], answer: 0, points: defaultQuestionPoints() });
 
 async function api(url, options = {}) {
   const response = await fetch(url, {
@@ -97,6 +99,7 @@ async function init() {
   try {
     const data = await api('/api/session/');
     state.user = data.user;
+    state.allowStudentRegistration = data.allow_student_registration !== false;
     if (state.user) {
       try { await loadDashboard(); }
       catch (error) { state.dashboard = null; showToast(`Signed in, but the overview could not load: ${error.message}`, 'error'); }
@@ -114,8 +117,14 @@ async function loadDashboard() {
   const data = await api('/api/dashboard/');
   state.dashboard = data;
   state.user = data.user;
+  state.workspaceSettings = null;
+  if (isStaff()) {
+    try { state.workspaceSettings = (await api('/api/workspace-settings/')).settings; }
+    catch (error) { state.workspaceSettings = null; }
+  }
 }
 async function refreshPageData() {
+  if (state.page === 'settings' && state.user?.role === 'admin') state.workspaceSettings = (await api('/api/workspace-settings/')).settings;
   if (state.page === 'examinations') state.exams = (await api('/api/exams/')).exams;
   if (state.page === 'students') state.students = (await api('/api/students/')).students;
   if (state.page === 'faculty') state.faculty = (await api('/api/faculty/')).faculty;
@@ -127,6 +136,7 @@ async function refreshPageData() {
   }
   if (state.page === 'performance') state.performance = await api('/api/performance/');
   if (state.page === 'reports') state.analytics = await api('/api/analytics/');
+  if (state.page === 'security') state.securityCenter = await api('/api/security/');
   if (state.page === 'proctoring') {
     const proctoring = await api('/api/proctor/alerts/');
     state.alerts = proctoring.alerts;
@@ -134,6 +144,7 @@ async function refreshPageData() {
   }
 }
 async function go(page) {
+  state.animatePage = state.page !== page;
   state.page = page;
   state.search = '';
   try { await refreshPageData(); } catch (error) { showToast(error.message, 'error'); }
@@ -159,11 +170,13 @@ function render() {
     return;
   }
   if (state.page === 'take-exam' && state.exam) { renderExam(); return; }
+  const animatePage = state.animatePage;
+  state.animatePage = false;
   app.innerHTML = `<div class="workspace">
     ${sidebar()}
     <main class="main-area">
       ${topbar()}
-      <div class="page-wrap">${pageContent()}</div>
+      <div class="page-wrap ${animatePage ? 'page-wrap--entering' : ''}">${pageContent()}</div>
     </main>
   </div>${state.modal ? renderModal() : ''}`;
   const sideNav = app.querySelector('.side-nav');
@@ -285,12 +298,14 @@ const navItems = () => isStaff() ? [
   { id: 'results', label: 'Results', icon: 'award', group: 'MANAGE' },
   { id: 'reports', label: 'Analytics', icon: 'chart', group: 'INSIGHTS' },
   { id: 'proctoring', label: 'Proctoring', icon: 'shield', group: 'INSIGHTS', alert: state.dashboard?.stats.alerts },
-  ...(state.user.role === 'admin' ? [{ id: 'admin-tools', label: 'Administration', icon: 'shield', group: 'SYSTEM' }] : []),
+  ...(state.user.role === 'admin' ? [{ id: 'admin-tools', label: 'Administration', icon: 'shield', group: 'SYSTEM' }, { id: 'settings', label: 'Settings', icon: 'spark', group: 'SYSTEM' }] : []),
+  { id: 'security', label: 'Security', icon: 'shield', group: 'SYSTEM' },
 ] : [
   { id: 'overview', label: 'My overview', icon: 'grid', group: 'YOUR SPACE' },
   { id: 'examinations', label: 'Examinations', icon: 'clipboard', group: 'YOUR SPACE' },
   { id: 'my-results', label: 'My results', icon: 'award', group: 'LEARNING' },
   { id: 'performance', label: 'Performance', icon: 'chart', group: 'LEARNING' },
+  { id: 'security', label: 'Security', icon: 'shield', group: 'ACCOUNT' },
 ];
 
 function sidebar() {
@@ -305,14 +320,14 @@ function sidebar() {
 }
 
 function topbar() {
-  const labels = { overview: 'Overview', examinations: 'Examinations', students: 'Students', faculty: 'Faculty', 'admin-tools': 'Administration', results: isStaff() ? 'Results' : 'My results', 'my-results': 'My results', performance: 'Performance', reports: 'Analytics', proctoring: 'Proctoring' };
+  const labels = { overview: 'Overview', examinations: 'Examinations', students: 'Students', faculty: 'Faculty', 'admin-tools': 'Administration', settings: 'Settings', security: 'Security', results: isStaff() ? 'Results' : 'My results', 'my-results': 'My results', performance: 'Performance', reports: 'Analytics', proctoring: 'Proctoring' };
   const searchable = ['examinations', 'students', 'faculty', 'results', 'my-results'].includes(state.page);
   const search = searchable ? `<label class="search-box">${icon('search', 17)}<input id="global-search" placeholder="Search this list…" value="${escapeHtml(state.search)}"><kbd>⌘ K</kbd></label>` : '';
   return `<header class="topbar"><div class="breadcrumb"><span>Workspace</span>${icon('chevron', 14)}<strong>${labels[state.page] || 'Overview'}</strong></div><div class="topbar-right">${search}<button class="icon-button notification-button" data-action="navigate" data-page="${isStaff() ? 'proctoring' : 'my-results'}" title="Notifications">${icon('bell', 18)}${state.dashboard?.stats.alerts ? '<span class="notification-dot"></span>' : ''}</button><span class="topbar-divider"></span><button class="topbar-user" data-action="profile"><span class="profile-avatar profile-avatar--small ${isStaff() ? 'avatar-admin' : ''}">${initials(state.user.name)}</span><span>${escapeHtml(state.user.name.split(' ')[0])}</span></button></div></header>`;
 }
 
 function pageContent() {
-  const map = { overview: overviewPage, examinations: examsPage, students: studentsPage, faculty: facultyPage, 'admin-tools': adminToolsPage, results: resultsPage, 'my-results': resultsPage, performance: performancePage, reports: analyticsPage, proctoring: proctorPage };
+  const map = { overview: overviewPage, examinations: examsPage, students: studentsPage, faculty: facultyPage, 'admin-tools': adminToolsPage, settings: workspaceSettingsPage, security: securityCenterPage, results: resultsPage, 'my-results': resultsPage, performance: performancePage, reports: analyticsPage, proctoring: proctorPage };
   return (map[state.page] || overviewPage)();
 }
 
@@ -380,6 +395,12 @@ function adminToolsPage() {
   const stats = state.dashboard?.stats || {};
   const createAdminAction = `<button class="button button--primary" data-action="open-modal" data-modal="admin">${icon('plus', 17)} Create admin account</button>`;
   return `${pageIntro('ADMINISTRATOR ONLY', 'Administration', 'Privileged workspace controls for accounts, assessments, security and review.', createAdminAction)}<div class="stats-grid">${statCard('Students', stats.students ?? 0, 'Managed accounts', 'users', '', 'blue')}${statCard('Faculty', stats.faculty ?? 0, 'Workspace staff', 'users', '', 'mint')}${statCard('Administrators', stats.admins ?? 0, 'Privileged accounts', 'shield', '', 'violet')}${statCard('Suspended attempts', stats.suspended_attempts ?? 0, 'Awaiting faculty review', 'shield', '', 'amber')}</div><section class="panel admin-control-panel"><div class="panel-heading"><div><div class="eyebrow">ADMIN CONTROLS</div><h2>Manage the workspace</h2></div><span class="status-tag status-active">Administrator access</span></div><div class="admin-ops-grid"><button class="admin-op-card" data-action="navigate" data-page="faculty"><span class="admin-op-icon">${icon('users', 18)}</span><span><strong>Faculty accounts</strong><small>Add, edit, suspend or remove staff</small></span>${icon('chevron', 15)}</button><button class="admin-op-card" data-action="navigate" data-page="students"><span class="admin-op-icon">${icon('users', 18)}</span><span><strong>Student accounts</strong><small>Manage access and enrollment</small></span>${icon('chevron', 15)}</button><button class="admin-op-card" data-action="open-modal" data-modal="exam"><span class="admin-op-icon admin-op-icon--mint">${icon('plus', 18)}</span><span><strong>Create examination</strong><small>Build and schedule an assessment</small></span>${icon('chevron', 15)}</button><button class="admin-op-card" data-action="navigate" data-page="proctoring"><span class="admin-op-icon admin-op-icon--amber">${icon('shield', 18)}</span><span><strong>Proctoring review</strong><small>${stats.alerts || 0} alerts · ${stats.suspended_attempts || 0} suspended</small></span>${icon('chevron', 15)}</button><button class="admin-op-card" data-action="navigate" data-page="results"><span class="admin-op-icon admin-op-icon--mint">${icon('award', 18)}</span><span><strong>Results and reports</strong><small>Review scores and performance</small></span>${icon('chevron', 15)}</button></div></section><section class="panel admin-security-panel"><span class="admin-op-icon admin-op-icon--amber">${icon('shield', 19)}</span><div><div class="eyebrow">SIGN-IN SAFEGUARDS</div><h2>Login rate limiting is active</h2><p>Twenty failed sign-in attempts for the same email and client IP pause sign-in for 15 minutes.</p></div><span class="status-tag status-active">Protected</span></section>`;
+}
+
+function workspaceSettingsPage() {
+  if (state.user?.role !== 'admin') return overviewPage();
+  const settings = state.workspaceSettings || { allow_student_registration: true, default_exam_duration: 45, default_question_points: 1, proctor_violation_limit: 3 };
+  return `${pageIntro('WORKSPACE CONFIGURATION', 'Settings', 'Set enrollment, assessment defaults and proctoring rules for your workspace.')}<form id="workspace-settings-form" class="panel workspace-settings-form"><div class="settings-section"><div><div class="eyebrow">ACCOUNT ACCESS</div><h2>Student enrollment</h2><p>Control whether students can create their own accounts from the sign-in page.</p></div><label class="settings-toggle"><span><strong>Allow student self-registration</strong><small>Faculty can still add student accounts when this is off.</small></span><input type="checkbox" name="allow_student_registration" ${settings.allow_student_registration ? 'checked' : ''}><i aria-hidden="true"></i></label></div><div class="settings-divider"></div><div class="settings-section"><div><div class="eyebrow">ASSESSMENT DEFAULTS</div><h2>New examination defaults</h2><p>These values prefill the exam builder. Faculty can adjust them for each examination.</p></div><div class="workspace-settings-grid"><label class="field"><span>Duration <small>(minutes)</small></span><input type="number" name="default_exam_duration" min="10" max="240" value="${escapeHtml(settings.default_exam_duration)}" required><small class="field-hint">Between 10 and 240 minutes.</small></label><label class="field"><span>Points per question</span><input type="number" name="default_question_points" min="1" max="100" value="${escapeHtml(settings.default_question_points)}" required><small class="field-hint">Between 1 and 100 points.</small></label></div></div><div class="settings-divider"></div><div class="settings-section"><div><div class="eyebrow">EXAM INTEGRITY</div><h2>Proctoring threshold</h2><p>Attempts are paused for faculty review once the warning limit is reached. This applies to active examinations too.</p></div><label class="field settings-warning-limit"><span>Warnings before suspension</span><input type="number" name="proctor_violation_limit" min="1" max="10" value="${escapeHtml(settings.proctor_violation_limit)}" required><small class="field-hint">Between 1 and 10 warnings.</small></label></div><div id="workspace-settings-error" class="form-error" role="alert"></div><div class="settings-form-footer"><span class="muted">Changes are saved for the whole workspace.</span><button class="button button--primary" type="submit">Save settings ${icon('arrow', 15)}</button></div></form>`;
 }
 
 function miniChart(values) {
@@ -460,11 +481,46 @@ function analyticsPage() {
   return `${pageIntro('MAKE INFORMED DECISIONS', 'Analytics', 'Meaningful trends across your assessments, at a glance.', `<button class="button button--soft" data-action="export-analytics">${icon('arrow', 15)} Download report</button>`)}<div class="stats-grid stats-grid--three">${statCard('Overall average', `${data.average}%`, 'Across all submissions', 'chart', '', 'blue')}${statCard('Completed attempts', data.count, 'Student submissions', 'clipboard', '', 'mint')}${statCard('Proctoring alerts', data.alerts, 'Flagged moments to review', 'shield', '', 'amber')}</div><div class="content-grid content-grid--two analytics-grid"><section class="panel"><div class="panel-heading"><div><div class="eyebrow">SCORE DISTRIBUTION</div><h2>How students are doing</h2></div><span class="period-select">All exams⌄</span></div><div class="distribution-total"><strong>${data.count}</strong><span>total submissions</span></div><div class="distribution-list">${distribution}</div></section><section class="panel"><div class="panel-heading"><div><div class="eyebrow">EXAMINATION BREAKDOWN</div><h2>Assessment outcomes</h2></div><button class="text-action" data-action="navigate" data-page="results">View results ${icon('chevron', 14)}</button></div><div class="analytics-exam-list">${rows}</div></section></div><section class="panel question-analysis-panel"><div class="panel-heading"><div><div class="eyebrow">ANSWER ANALYSIS</div><h2>Questions to revisit</h2></div><span class="insight-ai">${icon('spark', 14)} ITEM INSIGHT</span></div><div class="question-analysis-list">${questionRows}</div></section><div class="ai-note"><span class="ai-note-icon">${icon('spark', 19)}</span><div><strong>Performance outlook</strong><p>Class averages and score bands are calculated from submitted work. Use these trends to identify subjects that may benefit from more review time.</p></div><span class="ai-note-tag">INSIGHT SUMMARY</span></div>`;
 }
 
+function securitySessionRow(session, showAccount = false) {
+  const account = showAccount ? `${session.name} · ${session.role}` : session.is_current ? 'This device' : 'Another sign-in';
+  const accountDetail = showAccount ? `${session.email} · ` : '';
+  const activeLabel = session.is_current ? 'Current' : 'Signed in';
+  return `<div class="security-session-row"><span class="security-session-icon">${icon('shield', 17)}</span><span class="security-session-copy"><strong>${escapeHtml(account)}</strong><small>${escapeHtml(accountDetail)}${activeLabel} ${fmtDate(session.created_at, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })} · Active ${fmtDate(session.last_seen_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</small></span><span class="status-tag ${session.is_current ? 'status-active' : 'status-reviewed'}">${session.is_current ? 'This session' : 'Signed in'}</span>${session.is_current ? '' : `<button class="button button--soft button--small" data-action="revoke-security-session" data-session-id="${escapeHtml(session.id)}">End session</button>`}</div>`;
+}
+
+function securityCenterPage() {
+  const center = state.securityCenter || { sessions: [], events: [] };
+  const sessions = center.sessions || [];
+  const ownSessions = sessions.filter((session) => session.user_id === state.user.id);
+  const events = center.events || [];
+  const isAdmin = state.user.role === 'admin';
+  const isFaculty = state.user.role === 'faculty';
+  const title = isAdmin ? 'Security center' : isFaculty ? 'Faculty account security' : 'Student account security';
+  const intro = isAdmin
+    ? 'Review workspace sign-ins, end sessions, and inspect recent security actions.'
+    : 'Review sign-ins for your account and end any sessions you no longer recognize.';
+  const ownAction = ownSessions.length > 1 ? `<button class="button button--soft button--small" data-action="revoke-other-sessions">Sign out other devices</button>` : '';
+  const workspaceSessions = isAdmin ? sessions.filter((session) => session.user_id !== state.user.id) : [];
+  const groupedSessions = new Map();
+  workspaceSessions.forEach((session) => {
+    if (!groupedSessions.has(session.user_id)) groupedSessions.set(session.user_id, []);
+    groupedSessions.get(session.user_id).push(session);
+  });
+  const accountGroups = [...groupedSessions].map(([userId, rows]) => {
+    const account = rows[0];
+    const signOut = `<button class="button button--danger-quiet button--small" data-action="revoke-account-sessions" data-user-id="${escapeHtml(userId)}" data-user-name="${escapeHtml(account.name)}">End all sessions</button>`;
+    return `<section class="security-account-group"><div class="security-account-heading"><span><strong>${escapeHtml(account.name)}</strong><small>${escapeHtml(account.email)} · ${escapeHtml(account.role)}</small></span><span class="security-account-actions"><small>${rows.length} ${rows.length === 1 ? 'session' : 'sessions'}</small>${signOut}</span></div>${rows.map((session) => securitySessionRow(session, false)).join('')}</section>`;
+  }).join('');
+  const eventRows = events.map((event) => `<div class="security-event-row"><span class="security-event-icon">${icon(event.label.includes('Password') ? 'shield' : 'clock', 16)}</span><span><strong>${escapeHtml(event.label)}</strong><small>${escapeHtml(event.actor === event.subject ? event.actor : `${event.actor} → ${event.subject}`)}${event.session_count ? ` · ${event.session_count} sessions` : ''}</small></span><time>${fmtDate(event.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time></div>`).join('');
+  const ownRows = ownSessions.map((session) => securitySessionRow(session)).join('');
+  return `${pageIntro(isAdmin ? 'WORKSPACE PROTECTION' : 'ACCOUNT PROTECTION', title, intro)}<div class="stats-grid security-stats">${statCard('Your sessions', ownSessions.length, 'Current and recent sign-ins', 'shield', '', 'blue')}${isAdmin ? statCard('Other workspace sessions', workspaceSessions.length, 'Across active accounts', 'users', '', 'mint') : statCard('Account role', isFaculty ? 'Faculty' : 'Student', 'Protected by your sign-in', 'users', '', 'mint')}${statCard('Recent security actions', events.length, 'Sign-ins and account changes', 'clock', '', 'violet')}</div><section class="panel security-panel"><div class="panel-heading"><div><div class="eyebrow">YOUR ACCOUNT</div><h2>Your sign-in sessions</h2><p>Sessions expire automatically. End sign-ins you no longer use.</p></div>${ownAction}</div><div class="security-session-list">${ownRows || `<div class="empty-inline"><strong>No active sign-in sessions</strong><p>Refresh the page to check your account session.</p></div>`}</div></section>${isAdmin ? `<section class="panel security-panel"><div class="panel-heading"><div><div class="eyebrow">ADMINISTRATOR ACCESS</div><h2>Workspace sessions</h2><p>${center.workspace_sessions_truncated ? 'Showing the most recent 200 workspace sessions. Use account controls to revoke access.' : 'End a session or sign out every device for an account that needs access removed.'}</p></div><span class="status-tag status-active">Admin only</span></div><div class="security-account-list">${accountGroups || `<div class="empty-inline"><strong>No other active sessions</strong><p>New account sign-ins will appear here.</p></div>`}</div></section>` : ''}<section class="panel security-panel"><div class="panel-heading"><div><div class="eyebrow">AUDIT TRAIL</div><h2>Recent security activity</h2><p>${isAdmin ? 'Recent sign-ins and security actions across the workspace.' : 'Recent sign-ins and security changes for your account.'}</p></div></div><div class="security-event-list">${eventRows || `<div class="empty-inline"><strong>No security events yet</strong><p>Future sign-ins and password changes will appear here.</p></div>`}</div></section>`;
+}
+
 function proctorPage() {
   const items = state.alerts.map((alert, index) => `<div class="alert-row"><span class="alert-symbol ${alert.kind === 'multiple_faces' ? 'alert-symbol--red' : ''}">${icon(alert.kind === 'multiple_faces' ? 'users' : 'shield', 17)}</span><span class="alert-main"><strong>${escapeHtml(alert.message)}</strong><small>${escapeHtml(alert.student)} · ${escapeHtml(alert.exam)}</small></span><span class="alert-kind">${escapeHtml(alert.kind.replaceAll('_', ' '))}</span><span class="alert-time">${fmtDate(alert.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span><span class="status-tag ${index === 0 ? 'status-review' : 'status-reviewed'}">${index === 0 ? 'Review' : 'Logged'}</span></div>`).join('');
   const suspended = state.suspendedSessions.map((session) => `<div class="suspended-session-row"><span class="alert-symbol alert-symbol--red">${icon('shield', 17)}</span><span class="alert-main"><strong>${escapeHtml(session.student)} · ${escapeHtml(session.exam)}</strong><small>Suspended after ${Number(session.violation_count || 3)} rule violations${session.can_resume ? '' : ' · Outside scheduled window'}</small></span><span class="status-tag ${session.can_resume ? 'status-review' : 'status-reviewed'}">${session.can_resume ? 'Suspended' : 'Unavailable'}</span><button class="button button--soft button--small" data-action="resume-proctor-session" data-exam-id="${escapeHtml(session.exam_id)}" data-student-id="${escapeHtml(session.student_id)}" ${session.can_resume ? '' : 'disabled title="This attempt did not begin within the scheduled examination window."'}>Review &amp; re-enable</button></div>`).join('');
   const suspendedPanel = suspended ? `<section class="panel suspended-sessions-panel"><div class="table-toolbar"><div><strong>Suspended examinations</strong><span> · Faculty review required</span></div><span class="filter-count">${state.suspendedSessions.length}</span></div><div class="suspended-session-list">${suspended}</div></section>` : '';
-  return `${pageIntro('INTEGRITY & TRUST', 'Proctoring activity', 'Review monitoring alerts and re-enable examinations after faculty review.', `<div class="intro-actions"><span class="proctor-live"><i></i> MONITORING ACTIVE</span><button class="button button--danger-quiet" data-action="clear-alerts" ${state.alerts.length ? '' : 'disabled'}>Clear activity</button></div>`)}<div class="proctor-summary"><div class="proctor-summary-icon">${icon('shield', 22)}</div><div><strong>${state.dashboard?.stats.alerts || 0} alerts recorded</strong><p>Face presence, multiple-face detection, and session integrity are checked during an examination. Three warnings suspend the attempt.</p></div><span class="proctor-privacy">${icon('shield', 14)} Camera video is not stored</span></div>${suspendedPanel}<section class="panel table-panel"><div class="table-toolbar"><div><strong>Recent activity</strong><span> · Latest first</span></div><span class="filter-count">${state.alerts.length} events</span></div><div class="alert-list">${items || `<div class="empty-state empty-state--compact"><span class="empty-icon">${icon('shield', 22)}</span><h3>No alerts to review</h3><p>Any monitoring flags will show up here.</p></div>`}</div></section><div class="ai-note"><span class="ai-note-icon">${icon('spark', 19)}</span><div><strong>Designed with student privacy in mind</strong><p>Face detection is processed on the student’s device. Only event type and timestamp are recorded to support a fair review.</p></div></div>`;
+  return `${pageIntro('INTEGRITY & TRUST', 'Proctoring activity', 'Review monitoring alerts and re-enable examinations after faculty review.', `<div class="intro-actions"><span class="proctor-live"><i></i> MONITORING ACTIVE</span><button class="button button--danger-quiet" data-action="clear-alerts" ${state.alerts.length ? '' : 'disabled'}>Clear activity</button></div>`)}<div class="proctor-summary"><div class="proctor-summary-icon">${icon('shield', 22)}</div><div><strong>${state.dashboard?.stats.alerts || 0} alerts recorded</strong><p>Face and camera status, tab focus, fullscreen, clipboard, and print activity are checked. The configured warning threshold suspends an attempt.</p></div><span class="proctor-privacy">${icon('shield', 14)} Camera video is not stored</span></div>${suspendedPanel}<section class="panel table-panel"><div class="table-toolbar"><div><strong>Recent activity</strong><span> · Latest first</span></div><span class="filter-count">${state.alerts.length} events</span></div><div class="alert-list">${items || `<div class="empty-state empty-state--compact"><span class="empty-icon">${icon('shield', 22)}</span><h3>No alerts to review</h3><p>Any monitoring flags will show up here.</p></div>`}</div></section><div class="ai-note"><span class="ai-note-icon">${icon('spark', 19)}</span><div><strong>Designed with student privacy in mind</strong><p>Face detection is processed on the student’s device. Only event type and timestamp are recorded to support a fair review.</p></div></div>`;
 }
 
 function profileModal() {
@@ -506,7 +562,7 @@ function readQuestionDraft() {
 }
 function captureExamDraft() {
   const form = document.querySelector('#exam-form');
-  if (form) state.examFormDraft = { title: form.elements.title.value, subject: form.elements.subject.value, duration: form.elements.duration.value, start_at: form.elements.start_at.value, expires_at: form.elements.expires_at.value };
+  if (form) state.examFormDraft = { title: form.elements.title.value, subject: form.elements.subject.value, duration: form.elements.duration.value, start_at: form.elements.start_at.value, expires_at: form.elements.expires_at.value, shuffle_questions: form.elements.shuffle_questions.checked, shuffle_options: form.elements.shuffle_options.checked };
   state.questionDraft = readQuestionDraft();
 }
 function examModal() {
@@ -514,8 +570,10 @@ function examModal() {
   const values = state.examFormDraft || {};
   const defaultStart = localDateTime(state.editingExam?.start_at || Date.now() + 86400000);
   const defaultExpiry = state.editingExam?.expires_at ? localDateTime(state.editingExam.expires_at) : '';
-  if (!state.questionDraft.length) state.questionDraft = [{ prompt: '', options: ['', '', '', ''], answer: 0, points: 1 }];
-  return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card modal-card--wide" role="dialog" aria-modal="true" aria-labelledby="modal-title" data-modal-card><div class="modal-header"><div><div class="eyebrow">ASSESSMENT BUILDER</div><h2 id="modal-title">${editing ? 'Edit examination' : 'Create examination'}</h2><p>Enter the details and build each question below.</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">${icon('close', 18)}</button></div><form id="exam-form"><div class="modal-body"><div class="form-grid"><label class="field field--full"><span>Examination title</span><input name="title" value="${escapeHtml(values.title ?? state.editingExam?.title ?? '')}" placeholder="e.g. Cell Biology · Unit 4" required minlength="3"></label><label class="field"><span>Subject</span><input name="subject" value="${escapeHtml(values.subject ?? state.editingExam?.subject ?? '')}" placeholder="e.g. Biology" required></label><label class="field"><span>Duration <small>(minutes)</small></span><input name="duration" type="number" min="1" max="360" value="${escapeHtml(values.duration ?? state.editingExam?.duration ?? 45)}" required></label><label class="field field--full"><span>Start date & time</span><input name="start_at" type="datetime-local" value="${escapeHtml(values.start_at ?? defaultStart)}" required></label><label class="field field--full"><span>Expiry date & time <small>(optional)</small></span><input name="expires_at" type="datetime-local" value="${escapeHtml(values.expires_at ?? defaultExpiry)}"><small class="field-hint">Students can start until this time. Existing attempts can finish.</small></label></div><div class="question-builder-toolbar"><div><strong>Questions</strong><small>Choose one correct option for each question.</small></div><button class="button button--soft button--small" type="button" data-action="add-question">${icon('plus', 15)} Add question</button></div><div id="question-builder">${state.questionDraft.map(questionCard).join('')}</div><div id="exam-form-error" class="form-error"></div></div><div class="modal-footer"><span class="modal-footnote">MCQ answers are scored automatically on submission.</span><button class="button button--ghost" type="button" data-action="close-modal">Cancel</button><button class="button button--primary" type="submit">${editing ? 'Save changes' : 'Create examination'} ${icon('arrow', 15)}</button></div></form></section></div>`;
+  const shuffleQuestions = Boolean(values.shuffle_questions ?? state.editingExam?.shuffle_questions);
+  const shuffleOptions = Boolean(values.shuffle_options ?? state.editingExam?.shuffle_options);
+  if (!state.questionDraft.length) state.questionDraft = [blankQuestion()];
+  return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card modal-card--wide" role="dialog" aria-modal="true" aria-labelledby="modal-title" data-modal-card><div class="modal-header"><div><div class="eyebrow">ASSESSMENT BUILDER</div><h2 id="modal-title">${editing ? 'Edit examination' : 'Create examination'}</h2><p>Enter the details and build each question below.</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">${icon('close', 18)}</button></div><form id="exam-form"><div class="modal-body"><div class="form-grid"><label class="field field--full"><span>Examination title</span><input name="title" value="${escapeHtml(values.title ?? state.editingExam?.title ?? '')}" placeholder="e.g. Cell Biology · Unit 4" required minlength="3"></label><label class="field"><span>Subject</span><input name="subject" value="${escapeHtml(values.subject ?? state.editingExam?.subject ?? '')}" placeholder="e.g. Biology" required></label><label class="field"><span>Duration <small>(minutes)</small></span><input name="duration" type="number" min="1" max="360" value="${escapeHtml(values.duration ?? state.editingExam?.duration ?? state.workspaceSettings?.default_exam_duration ?? 45)}" required></label><label class="field field--full"><span>Start date & time</span><input name="start_at" type="datetime-local" value="${escapeHtml(values.start_at ?? defaultStart)}" required></label><label class="field field--full"><span>Expiry date & time <small>(optional)</small></span><input name="expires_at" type="datetime-local" value="${escapeHtml(values.expires_at ?? defaultExpiry)}"><small class="field-hint">Students can start until this time. Existing attempts can finish.</small></label></div><section class="exam-variation-settings"><div><div class="eyebrow">EXAM VARIATION</div><strong>Reduce answer sharing</strong><p>Each student keeps the same randomized order when they resume.</p></div><div class="exam-variation-options"><label class="settings-toggle"><span><strong>Shuffle question order</strong><small>Present questions in a different order per attempt.</small></span><input type="checkbox" name="shuffle_questions" ${shuffleQuestions ? 'checked' : ''}><i aria-hidden="true"></i></label><label class="settings-toggle"><span><strong>Shuffle answer choices</strong><small>Reorder choices while keeping scoring accurate.</small></span><input type="checkbox" name="shuffle_options" ${shuffleOptions ? 'checked' : ''}><i aria-hidden="true"></i></label></div></section><div class="question-builder-toolbar"><div><strong>Questions</strong><small>Choose one correct option for each question.</small></div><button class="button button--soft button--small" type="button" data-action="add-question">${icon('plus', 15)} Add question</button></div><div id="question-builder">${state.questionDraft.map(questionCard).join('')}</div><div id="exam-form-error" class="form-error"></div></div><div class="modal-footer"><span class="modal-footnote">MCQ answers are scored automatically on submission.</span><button class="button button--ghost" type="button" data-action="close-modal">Cancel</button><button class="button button--primary" type="submit">${editing ? 'Save changes' : 'Create examination'} ${icon('arrow', 15)}</button></div></form></section></div>`;
 }
 function studentModal() {
   const student = state.editingStudent || {};
@@ -565,8 +623,9 @@ function playProctorBeep() {
   } catch (error) { /* Audio may be disabled by browser settings. */ }
 }
 function suspensionOverlay() {
-  const count = Math.max(3, state.proctorViolationCount);
-  return `<div class="proctor-suspension-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="proctor-suspension-title"><section class="proctor-suspension-card"><span class="proctor-suspension-icon">${icon('shield', 25)}</span><div class="eyebrow">PROCTORING RULES</div><h2 id="proctor-suspension-title">Examination suspended</h2><p>${escapeHtml(state.proctorSuspendReason || 'Three proctoring rule violations were recorded.')}</p><div class="proctor-suspension-count"><span>Warnings recorded</span><strong>${count} / 3</strong></div><p class="proctor-suspension-help">Your answers are saved. Contact your faculty member to review and re-enable this examination.</p><button class="button button--primary button--wide" data-action="leave-suspended-exam">Return to examinations ${icon('arrow', 16)}</button></section></div>`;
+  const limit = Number(state.proctorWarningLimit) || 3;
+  const count = Math.max(limit, state.proctorViolationCount);
+  return `<div class="proctor-suspension-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="proctor-suspension-title"><section class="proctor-suspension-card"><span class="proctor-suspension-icon">${icon('shield', 25)}</span><div class="eyebrow">PROCTORING RULES</div><h2 id="proctor-suspension-title">Examination suspended</h2><p>${escapeHtml(state.proctorSuspendReason || `${limit} proctoring rule violations were recorded.`)}</p><div class="proctor-suspension-count"><span>Warnings recorded</span><strong>${count} / ${limit}</strong></div><p class="proctor-suspension-help">Your answers are saved. Contact your faculty member to review and re-enable this examination.</p><button class="button button--primary button--wide" data-action="leave-suspended-exam">Return to examinations ${icon('arrow', 16)}</button></section></div>`;
 }
 function suspendExam(reason) {
   if (state.examSuspended) return;
@@ -574,7 +633,7 @@ function suspendExam(reason) {
   state.proctorSuspendReason = reason;
   stopProctoring();
   if (state.page === 'take-exam') renderExam();
-  showToast('Examination suspended after three proctoring warnings.', 'error');
+  showToast(`Examination suspended after ${state.proctorWarningLimit} proctoring warnings.`, 'error');
 }
 function renderExam() {
   const exam = state.exam;
@@ -637,15 +696,26 @@ async function startExam(examId) {
 function renderExamPreview(errorMessage = '') {
   const exam = state.exam.exam;
   const expiry = exam.expires_at ? `<p class="exam-expiry-note">${exam.status === 'expired' ? 'Expired' : 'Start before'} ${fmtDate(exam.expires_at, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p>` : '';
-  app.innerHTML = `<main class="exam-preview-page"><header class="exam-preview-top">${brandLockup('exam-preview-lockup')}<button class="button button--ghost button--small" data-action="back-exams">${icon('chevron', 15)} Back to examinations</button></header><section class="exam-preview-card"><div class="preview-art"><div class="preview-orbit preview-orbit--a"></div><div class="preview-orbit preview-orbit--b"></div><span class="preview-shield">${icon('shield', 33)}</span><span class="preview-spark preview-spark--a">✳</span><span class="preview-spark preview-spark--b">✦</span></div><div class="eyebrow">READY WHEN YOU ARE</div><h1>${escapeHtml(exam.title)}</h1><p class="preview-subject">${escapeHtml(exam.subject)}</p>${expiry}<div class="preview-stats"><div>${icon('clock', 17)}<span><strong>${exam.duration} min</strong><small>Time allowed</small></span></div><div>${icon('clipboard', 17)}<span><strong>${exam.question_count || state.exam.questions.length} questions</strong><small>Multiple choice</small></span></div><div>${icon('spark', 17)}<span><strong>Auto-evaluated</strong><small>Instant results</small></span></div></div><div class="preview-proctor-note"><span class="preview-note-icon">${icon('shield', 17)}</span><span><strong>Browser proctoring checks</strong><small>Face and tab checks run on this device. Video is not sent to the server; alerts are advisory and cannot prove continuous camera use.</small></span></div><div class="form-error preview-error">${escapeHtml(errorMessage)}</div><button class="button button--primary button--wide preview-start" data-action="begin-exam">${icon('shield', 16)} ${exam.status === 'expired' ? 'Continue existing attempt' : 'Enable camera & begin'}</button><small class="preview-terms">By starting, you agree to keep your camera on and remain in the examination tab.</small></section></main>`;
+  app.innerHTML = `<main class="exam-preview-page"><header class="exam-preview-top">${brandLockup('exam-preview-lockup')}<button class="button button--ghost button--small" data-action="back-exams">${icon('chevron', 15)} Back to examinations</button></header><section class="exam-preview-card"><div class="preview-art"><div class="preview-orbit preview-orbit--a"></div><div class="preview-orbit preview-orbit--b"></div><span class="preview-shield">${icon('shield', 33)}</span><span class="preview-spark preview-spark--a">✳</span><span class="preview-spark preview-spark--b">✦</span></div><div class="eyebrow">READY WHEN YOU ARE</div><h1>${escapeHtml(exam.title)}</h1><p class="preview-subject">${escapeHtml(exam.subject)}</p>${expiry}<div class="preview-stats"><div>${icon('clock', 17)}<span><strong>${exam.duration} min</strong><small>Time allowed</small></span></div><div>${icon('clipboard', 17)}<span><strong>${exam.question_count || state.exam.questions.length} questions</strong><small>Multiple choice</small></span></div><div>${icon('spark', 17)}<span><strong>Auto-evaluated</strong><small>Instant results</small></span></div></div><div class="preview-proctor-note"><span class="preview-note-icon">${icon('shield', 17)}</span><span><strong>Browser proctoring checks</strong><small>Face and tab checks run on this device. Video is not sent to the server; alerts are advisory and cannot prove continuous camera use.</small></span></div><div class="form-error preview-error">${escapeHtml(errorMessage)}</div><button class="button button--primary button--wide preview-start" data-action="begin-exam">${icon('shield', 16)} ${exam.status === 'expired' ? 'Continue existing attempt' : 'Enable camera & begin'}</button><small class="preview-terms">Full-screen mode is used where supported. Copy, paste, context menus, and printing are blocked during the exam.</small></section></main>`;
 }
 async function beginExam() {
   prepareProctorAudio();
   try {
+    if (!document.fullscreenElement) {
+      if (document.documentElement.requestFullscreen) {
+        try { await document.documentElement.requestFullscreen(); }
+        catch (error) { throw new Error('Allow fullscreen mode in your browser to begin this examination.'); }
+      }
+      else showToast('Fullscreen mode is unavailable on this device. Camera and tab checks will remain active.', 'error');
+    }
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires a browser that supports webcam use on localhost or HTTPS.');
     state.videoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    state.videoStream.getVideoTracks().forEach((track) => track.addEventListener('ended', () => {
+      if (state.page === 'take-exam' && !state.examSuspended) sendProctorAlert('camera_stopped', 'Camera feed ended during examination');
+    }));
     const examId = state.exam.exam.id;
     const examSession = await api(`/api/exams/${examId}/start/`, { method: 'POST', body: '{}' });
+    state.proctorWarningLimit = Number(examSession.threshold) || 3;
     const examDetails = await api(`/api/exams/${examId}/`);
     if (!Array.isArray(examDetails.questions) || !examDetails.questions.length) throw new Error('The examination questions could not be loaded. Refresh and try again.');
     state.exam = { ...examDetails, questions: examDetails.questions };
@@ -668,7 +738,8 @@ async function beginExam() {
     if (error.data?.suspended) {
       state.examSuspended = true;
       state.proctorViolationCount = Number(error.data.violation_count || 3);
-      state.proctorSuspendReason = 'Three proctoring rule violations were recorded.';
+      state.proctorWarningLimit = Number(error.data.threshold) || state.proctorWarningLimit;
+      state.proctorSuspendReason = `${state.proctorWarningLimit} proctoring rule violations were recorded.`;
       state.examStartedAt = Date.now();
       state.examDuration = (state.exam.exam.duration || 30) * 60;
       state.page = 'take-exam';
@@ -677,6 +748,7 @@ async function beginExam() {
       return;
     }
     const reason = error.name === 'NotAllowedError' ? 'Allow camera access in your browser to start this proctored examination.' : error.message || 'We could not access your camera. Connect a camera and try again.';
+    if (document.fullscreenElement && state.page === 'exam-preview') document.exitFullscreen().catch(() => {});
     renderExamPreview(reason);
   }
 }
@@ -697,19 +769,20 @@ async function sendProctorAlert(kind, message) {
   if (now - (state.lastAlerts[kind] || 0) < 1000) return;
   state.lastAlerts[kind] = now;
   const predictedCount = state.proctorViolationCount + 1;
-  state.proctorViolationCount = predictedCount;
-  const checkStatus = document.querySelector(kind === 'tab_hidden' ? '#integrity-status' : kind === 'multiple_faces' ? '#multiple-face-status' : '#face-status');
-  if (checkStatus) checkStatus.textContent = kind === 'tab_hidden' ? 'Warning' : kind === 'face_missing' ? 'Not visible' : 'Flagged';
+  const integrityEvent = ['tab_hidden', 'fullscreen_exit', 'clipboard_attempt', 'context_menu'].includes(kind);
+  const checkStatus = document.querySelector(integrityEvent ? '#integrity-status' : kind === 'multiple_faces' ? '#multiple-face-status' : '#face-status');
+  if (checkStatus) checkStatus.textContent = integrityEvent ? 'Warning' : kind === 'face_missing' ? 'Not visible' : kind === 'camera_stopped' ? 'Stopped' : 'Flagged';
   playProctorBeep();
-  showToast(`Proctoring warning ${Math.min(predictedCount, 3)} of 3: ${message}`, 'error');
+  const warningLimit = Number(state.proctorWarningLimit) || 3;
+  showToast(`Proctoring warning ${Math.min(predictedCount, warningLimit)} of ${warningLimit}: ${message}`, 'error');
   state.pendingProctorEvents += 1;
-  if (predictedCount >= 3) suspendExam('Three proctoring rule violations were recorded. The examination is locked for faculty review.');
   try {
     const data = await api('/api/proctor/alerts/', { method: 'POST', body: JSON.stringify({ exam_id: state.exam.exam.id, kind, message }) });
     state.proctorViolationCount = Math.max(state.proctorViolationCount, Number(data.violation_count || 0));
-    if (data.suspended && !state.examSuspended) suspendExam('Three proctoring rule violations were recorded. The examination is locked for faculty review.');
+    state.proctorWarningLimit = Number(data.threshold) || state.proctorWarningLimit;
+    if (data.suspended && !state.examSuspended) suspendExam(`${state.proctorWarningLimit} proctoring rule violations were recorded. The examination is locked for faculty review.`);
   } catch (error) {
-    if (predictedCount < 3) showToast('This warning could not reach the server. Keep the exam page open while your connection recovers.', 'error');
+    if (predictedCount < warningLimit) showToast('This warning could not reach the server. Keep the exam page open while your connection recovers.', 'error');
   } finally {
     state.pendingProctorEvents = Math.max(0, state.pendingProctorEvents - 1);
   }
@@ -780,6 +853,7 @@ async function submitExam(auto = false) {
     try { localStorage.removeItem(examProgressKey(state.exam.exam.id)); } catch (error) { /* Ignore storage cleanup errors. */ }
     state.page = 'exam-result';
     renderExamResult(auto);
+    exitExamFullscreen();
   } catch (error) {
     state.submitting = false;
     state.autoSubmitFailed = true;
@@ -798,6 +872,23 @@ function renderExamResult(auto = false) {
 
 async function handleSubmit(event) {
   const form = event.target;
+  if (form.id === 'workspace-settings-form') {
+    event.preventDefault();
+    const errorEl = form.querySelector('#workspace-settings-error');
+    errorEl.textContent = '';
+    const data = Object.fromEntries(new FormData(form));
+    data.allow_student_registration = form.elements.allow_student_registration.checked;
+    data.default_exam_duration = Number(data.default_exam_duration);
+    data.default_question_points = Number(data.default_question_points);
+    data.proctor_violation_limit = Number(data.proctor_violation_limit);
+    try {
+      state.workspaceSettings = (await api('/api/workspace-settings/', { method: 'PUT', body: JSON.stringify(data) })).settings;
+      state.allowStudentRegistration = state.workspaceSettings.allow_student_registration;
+      render();
+      showToast('Workspace settings saved.');
+    } catch (error) { errorEl.textContent = error.message; }
+    return;
+  }
   if (form.id === 'password-reset-request-form') {
     event.preventDefault();
     const errorEl = form.querySelector('.form-error');
@@ -862,7 +953,7 @@ async function handleSubmit(event) {
       const startAt = new Date(data.start_at);
       const expiresAt = data.expires_at ? new Date(data.expires_at) : null;
       if (expiresAt && expiresAt <= startAt) { errorEl.textContent = 'The expiry date and time must be later than the start date and time.'; return; }
-      await api(url, { method: editing ? 'PUT' : 'POST', body: JSON.stringify({ ...data, duration: Number(data.duration), start_at: startAt.toISOString(), expires_at: expiresAt ? expiresAt.toISOString() : null, questions }) });
+      await api(url, { method: editing ? 'PUT' : 'POST', body: JSON.stringify({ ...data, duration: Number(data.duration), start_at: startAt.toISOString(), expires_at: expiresAt ? expiresAt.toISOString() : null, shuffle_questions: form.elements.shuffle_questions.checked, shuffle_options: form.elements.shuffle_options.checked, questions }) });
       await finishSave('examinations', editing ? 'Examination changes saved.' : 'Your examination is ready to go.');
     } catch (error) { errorEl.textContent = error.message; }
   }
@@ -971,6 +1062,19 @@ app.addEventListener('change', (event) => {
     if (hint) hint.textContent = selected ? `Enter a score out of ${selected.total_points}.` : 'Choose an examination to see the maximum score.';
   }
 });
+app.addEventListener('pointerdown', (event) => {
+  const button = event.target.closest('button.button, button.icon-button, button.admin-op-card');
+  if (!button || button.disabled) return;
+  const bounds = button.getBoundingClientRect();
+  button.style.setProperty('--press-x', `${event.clientX - bounds.left}px`);
+  button.style.setProperty('--press-y', `${event.clientY - bounds.top}px`);
+  button.classList.remove('is-rippling');
+  void button.offsetWidth;
+  button.classList.add('is-rippling');
+});
+app.addEventListener('animationend', (event) => {
+  if (event.animationName === 'button-ripple') event.target.classList.remove('is-rippling');
+});
 app.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-action]');
   if (!button) return;
@@ -978,7 +1082,7 @@ app.addEventListener('click', async (event) => {
   if (action === 'close-modal' && button.classList.contains('modal-backdrop') && event.target !== button) return;
   try {
     if (action === 'landing-login' || action === 'back-login') { if (state.page === 'reset-password') { state.resetToken = ''; state.resetChallenge = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'login'; render(); }
-    if (action === 'landing-register') { state.authError = ''; state.authNotice = ''; state.page = 'register'; render(); }
+    if (action === 'landing-register') { if (!state.allowStudentRegistration) { showToast('Student self-registration is closed. Contact faculty for an account.', 'error'); return; } state.authError = ''; state.authNotice = ''; state.page = 'register'; render(); }
     if (action === 'back-landing') { if (state.page === 'reset-password') { state.resetToken = ''; state.resetChallenge = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'landing'; render(); }
     if (action === 'forgot') { event.preventDefault(); if (state.page === 'reset-password') { state.resetToken = ''; state.resetChallenge = ''; clearResetTokenFromUrl(); } state.authError = ''; state.authNotice = ''; state.page = 'forgot-password'; render(); }
     if (action === 'navigate') await go(button.dataset.page);
@@ -987,17 +1091,17 @@ app.addEventListener('click', async (event) => {
       state.search = button.dataset.studentName || '';
       render();
     }
-    if (action === 'auth-switch') { state.authError = ''; state.authNotice = ''; state.page = state.page === 'register' ? 'login' : 'register'; render(); }
+    if (action === 'auth-switch') { if (state.page !== 'register' && !state.allowStudentRegistration) { showToast('Student self-registration is closed. Contact faculty for an account.', 'error'); return; } state.authError = ''; state.authNotice = ''; state.page = state.page === 'register' ? 'login' : 'register'; render(); }
     if (action === 'toggle-password') { const input = button.parentElement.querySelector('input'); input.type = input.type === 'password' ? 'text' : 'password'; button.textContent = input.type === 'password' ? 'Show' : 'Hide'; }
     if (action === 'logout') { await api('/api/auth/logout/', { method: 'POST', body: '{}' }); state.user = null; state.dashboard = null; state.page = 'login'; stopProctoring(); render(); }
     if (action === 'open-modal') {
       state.editingExam = null; state.examFormDraft = null; state.questionDraft = [];
       state.editingStudent = null; state.editingFaculty = null; state.editingResult = null;
-      if (button.dataset.modal === 'exam') state.questionDraft = [{ prompt: '', options: ['', '', '', ''], answer: 0, points: 1 }];
+      if (button.dataset.modal === 'exam') state.questionDraft = [blankQuestion()];
       state.modal = button.dataset.modal; render();
     }
-    if (action === 'add-question') { captureExamDraft(); state.questionDraft.push({ prompt: '', options: ['', '', '', ''], answer: 0, points: 1 }); render(); }
-    if (action === 'remove-question') { captureExamDraft(); state.questionDraft.splice(Number(button.dataset.index), 1); if (!state.questionDraft.length) state.questionDraft.push({ prompt: '', options: ['', '', '', ''], answer: 0, points: 1 }); render(); }
+    if (action === 'add-question') { captureExamDraft(); state.questionDraft.push(blankQuestion()); render(); }
+    if (action === 'remove-question') { captureExamDraft(); state.questionDraft.splice(Number(button.dataset.index), 1); if (!state.questionDraft.length) state.questionDraft.push(blankQuestion()); render(); }
     if (action === 'add-option') { captureExamDraft(); const question = state.questionDraft[Number(button.dataset.index)]; if (question && question.options.length < 8) question.options.push(''); render(); }
     if (action === 'remove-option') {
       captureExamDraft(); const question = state.questionDraft[Number(button.dataset.questionIndex)]; const optionIndex = Number(button.dataset.optionIndex);
@@ -1006,7 +1110,7 @@ app.addEventListener('click', async (event) => {
     if (action === 'edit-exam') {
       const data = await api(`/api/exams/${button.dataset.id}/`);
       state.editingExam = data.exam; state.questionDraft = data.questions;
-      state.examFormDraft = { title: data.exam.title, subject: data.exam.subject, duration: data.exam.duration, start_at: localDateTime(data.exam.start_at), expires_at: data.exam.expires_at ? localDateTime(data.exam.expires_at) : '' };
+      state.examFormDraft = { title: data.exam.title, subject: data.exam.subject, duration: data.exam.duration, start_at: localDateTime(data.exam.start_at), expires_at: data.exam.expires_at ? localDateTime(data.exam.expires_at) : '', shuffle_questions: Boolean(data.exam.shuffle_questions), shuffle_options: Boolean(data.exam.shuffle_options) };
       state.modal = 'exam'; render();
     }
     if (action === 'delete-exam' && window.confirm('Delete this examination, its submissions, and its proctoring alerts? This cannot be undone.')) {
@@ -1046,6 +1150,18 @@ app.addEventListener('click', async (event) => {
       await api(`/api/proctor/sessions/${encodeURIComponent(button.dataset.examId)}/${encodeURIComponent(button.dataset.studentId)}/resume/`, { method: 'POST', body: '{}' });
       await refreshPageData(); render(); showToast('Examination re-enabled. The student can refresh and continue.');
     }
+    if (action === 'revoke-other-sessions' && window.confirm('Sign out all other devices for your account? This device will stay signed in.')) {
+      const result = await api('/api/security/', { method: 'POST', body: JSON.stringify({ action: 'revoke_others' }) });
+      await refreshPageData(); render(); showToast(`${result.revoked} other ${result.revoked === 1 ? 'session' : 'sessions'} signed out.`);
+    }
+    if (action === 'revoke-security-session' && window.confirm('End this sign-in session? The device will need to sign in again.')) {
+      await api('/api/security/', { method: 'POST', body: JSON.stringify({ action: 'revoke_session', session_id: button.dataset.sessionId }) });
+      await refreshPageData(); render(); showToast('Sign-in session ended.');
+    }
+    if (action === 'revoke-account-sessions' && window.confirm(`Sign out every device for ${button.dataset.userName}? They will need to sign in again.`)) {
+      const result = await api('/api/security/', { method: 'POST', body: JSON.stringify({ action: 'revoke_user_sessions', user_id: button.dataset.userId }) });
+      await refreshPageData(); render(); showToast(`${result.revoked} sessions ended for ${button.dataset.userName}.`);
+    }
     if (action === 'close-modal') { state.modal = ''; state.editingExam = null; state.examFormDraft = null; state.questionDraft = []; state.editingStudent = null; state.editingFaculty = null; state.editingResult = null; render(); }
     if (action === 'exam-filter') { state.examFilter = button.dataset.filter; render(); }
     if (action === 'take-exam') await startExam(button.dataset.id);
@@ -1055,8 +1171,8 @@ app.addEventListener('click', async (event) => {
     if (action === 'next-question') updateQuestion(state.currentQuestion + 1);
     if (action === 'previous-question') updateQuestion(state.currentQuestion - 1);
     if (action === 'submit-exam') await submitExam(false);
-    if (action === 'end-exam') { if (window.confirm('Exit this examination? Your current answers will not be submitted.')) { stopProctoring(); await go('examinations'); } }
-    if (action === 'leave-suspended-exam') { stopProctoring(); state.exam = null; state.examSuspended = false; state.proctorViolationCount = 0; state.proctorSuspendReason = ''; await go('examinations'); }
+    if (action === 'end-exam') { if (window.confirm('Exit this examination? Your current answers will not be submitted.')) { stopProctoring(); await go('examinations'); exitExamFullscreen(); } }
+    if (action === 'leave-suspended-exam') { stopProctoring(); state.exam = null; state.examSuspended = false; state.proctorViolationCount = 0; state.proctorSuspendReason = ''; await go('examinations'); exitExamFullscreen(); }
     if (action === 'back-exams') await go('examinations');
     if (action === 'result-home') { state.exam = null; state.page = 'overview'; try { await loadDashboard(); } catch (error) { showToast(error.message, 'error'); } render(); }
     if (action === 'export-students') exportCsv('students');
@@ -1074,10 +1190,50 @@ function stopProctoring() {
   if (state.videoStream) state.videoStream.getTracks().forEach((track) => track.stop());
   state.videoStream = null; state.faceModel = null;
 }
+function exitExamFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+function activeExamGuard() {
+  return state.page === 'take-exam' && !state.examSuspended && Boolean(state.exam);
+}
+function blockExamClipboard(event, kind = 'clipboard_attempt', message = 'Clipboard or print action attempted during examination') {
+  if (!activeExamGuard()) return;
+  event.preventDefault();
+  sendProctorAlert(kind, message);
+}
+['copy', 'cut', 'paste'].forEach((eventName) => document.addEventListener(eventName, (event) => blockExamClipboard(event), true));
+document.addEventListener('contextmenu', (event) => blockExamClipboard(event, 'context_menu', 'Context menu opened during examination'), true);
+document.addEventListener('dragstart', (event) => blockExamClipboard(event), true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && state.page === 'take-exam' && state.exam) sendProctorAlert('tab_hidden', 'Examination tab was moved to the background');
 });
+document.addEventListener('fullscreenchange', () => {
+  if (!activeExamGuard() || document.fullscreenElement) return;
+  const status = document.querySelector('#integrity-status');
+  if (status) status.textContent = 'Fullscreen exited';
+  sendProctorAlert('fullscreen_exit', 'Fullscreen mode exited during examination');
+});
+window.addEventListener('beforeunload', (event) => {
+  if (!activeExamGuard() || state.submitting) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+window.addEventListener('beforeprint', (event) => {
+  if (!activeExamGuard()) return;
+  event.preventDefault();
+  document.body.classList.add('exam-print-blocked');
+  sendProctorAlert('clipboard_attempt', 'Print action attempted during examination');
+});
+window.addEventListener('afterprint', () => document.body.classList.remove('exam-print-blocked'));
 document.addEventListener('keydown', (event) => {
+  if (activeExamGuard()) {
+    const key = event.key.toLowerCase();
+    if (((event.ctrlKey || event.metaKey) && ['c', 'x', 'v', 'p'].includes(key)) || event.key === 'PrintScreen') {
+      event.preventDefault();
+      sendProctorAlert('clipboard_attempt', 'Clipboard or print shortcut attempted during examination');
+      return;
+    }
+  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); document.querySelector('#global-search')?.focus(); }
   if (event.key === 'Escape' && state.modal) { state.modal = ''; render(); }
 });

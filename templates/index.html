@@ -21,10 +21,15 @@
   <div hidden aria-hidden="true">{% csrf_token %}</div>
   <div id="app" class="app-root">
     <div class="boot-screen" role="status" aria-live="polite">
-      <img class="boot-logo" src="{% static 'images/rerf-logo.jpg' %}" alt="">
+      <div class="boot-mark" aria-hidden="true">
+        <span class="boot-orbit boot-orbit--outer"></span>
+        <span class="boot-orbit boot-orbit--inner"></span>
+        <img class="boot-logo" src="{% static 'images/rerf-logo.jpg' %}" alt="">
+      </div>
       <div class="boot-brand"><strong>RERF</strong><span>Regent Education and Research Foundation</span></div>
-      <div class="boot-line" aria-hidden="true"><span></span></div>
-      <small>Preparing your examination workspace…</small>
+      <div class="boot-kicker"><i></i><span>SECURE WORKSPACE</span><i></i></div>
+      <div class="boot-line" role="progressbar" aria-label="Loading your examination workspace"><span></span></div>
+      <small><span>Preparing your examination workspace</span><span class="boot-ellipsis" aria-hidden="true"><i></i><i></i><i></i></span></small>
     </div>
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>

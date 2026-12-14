@@ -83,9 +83,11 @@ The local `.env` and SQLite file are excluded from Vercel uploads. Environment v
 - **Student workspace:** self-service registration and sign-in, available examinations, timed exam sessions, results, progress charts and a next-score trend estimate.
 - **Staff workspace:** visual question builder, exam edit/delete, student and faculty profile management with suspend/reactivate controls, and result add/edit/delete with score-change history.
 - Examinations can have an optional expiry date and time. The server withholds questions until the scheduled start, enforces expiry, and checks elapsed duration at submission. Attempts begun within the valid schedule can be resumed.
-- **Browser proctoring:** webcam access and MediaPipe face-presence/multiple-face checks run in the student's browser, with background-tab alerts and a staff review queue. Video stays in the browser; event type and timestamp are sent to the server. These checks are advisory client-side controls: the server cannot independently prove that a real camera was active or that every alert was sent, so they are not high-assurance identity verification.
+- **Browser proctoring:** full-screen mode is enabled where the browser supports it; copy, cut, paste, context-menu and print actions are blocked in the exam page. Webcam access and MediaPipe face-presence/multiple-face checks run in the student's browser. Background-tab, full-screen exit, camera-stop, clipboard and face alerts are checked against the student's active exam session and rate-limited by event type on the server. Video stays on the student's device; only event type and timestamp are sent to the server. These browser controls are advisory and can be bypassed; they do not provide high-assurance identity verification or prove that a student followed every rule.
 - **Automatic evaluation:** server-side MCQ scoring, weighted questions, attempt summaries and per-question answer accuracy reports. Staff may also enter a manually recorded score.
+- **Advanced assessment controls:** administrators can set workspace defaults for exam duration and question points, control student self-registration, and choose the proctoring warning threshold. Faculty can optionally shuffle question and answer-choice order per attempt; each student's order stays stable when they resume, while scoring and question analytics keep the original answer mapping.
 - **Sign-in protection:** twenty failed attempts for the same email and client IP trigger a 15-minute pause. Public registration is limited to ten requests per client IP per hour. Production uses `REDIS_URL` when set, or falls back to a shared MongoDB TTL cache (`rate_limits`) when a remote `MONGODB_URI` is configured, so limits apply across worker processes.
+- **Role-based security center:** students and faculty can review recent sign-ins and end their other sessions. Administrators can review the latest 200 workspace sessions, end a single session, or revoke all sessions for an account. Sign-ins, password changes, resets, account access changes and proctoring review actions are recorded in a security activity log.
 
 Create questions in the examination form by entering the prompt, adding answer choices and selecting the correct choice. JSON editing is not required.
 
@@ -98,19 +100,23 @@ The next-score estimate is a lightweight linear trend over a student's submitted
 - `submissions` — selected answers, score, timing and alert count
 - `alerts` — proctoring event type, exam, student and timestamp
 - `auth_sessions` — revocable authenticated-session identifiers and expiry times
+- `workspace_settings` — administrator-controlled enrollment, exam defaults and proctoring rules
+- `security_events` — sign-ins, password updates/resets, account access changes, proctoring review actions and session revocations, without recording passwords or client IP addresses
 
 ## Main API routes
 
 - `POST /api/auth/login/`, `POST /api/auth/register/`, `POST /api/auth/logout/`
+- `GET/PUT /api/workspace-settings/` (staff can view settings; administrators can update them)
 - `GET/POST /api/exams/`, `GET/PUT/DELETE /api/exams/<id>/`, `POST /api/exams/<id>/submit/`
 - `GET/POST /api/students/`, `PATCH/DELETE /api/students/<id>/`
 - `GET/POST /api/faculty/`, `PATCH/DELETE /api/faculty/<id>/`
 - `GET/POST /api/results/`, `PATCH/DELETE /api/results/<id>/`, `GET /api/analytics/`, `GET /api/performance/`
 - `GET/POST/DELETE /api/proctor/alerts/`
+- `GET/POST /api/security/` (users can review their own sessions; administrators can review workspace sessions and revoke account access)
 
 Before a public deployment, set a unique `SECRET_KEY`, `DEBUG=False`, `ALLOWED_HOSTS`, and `REDIS_URL`, then use HTTPS. Secure session and CSRF cookies are enabled automatically when `DEBUG=False`. MongoDB stays bound to localhost in the included Compose setup; configure database authentication and network access separately for a remote database. Follow your institution's policy for examination integrity and student data.
 
-During an examination, face absence, multiple-face detection, and leaving the exam tab each trigger an audible and on-screen warning. Three recorded warnings suspend the attempt; faculty can review and re-enable it from Proctoring activity. The student’s answer draft is preserved for review and continuation.
+During an examination, face absence, multiple-face detection, a stopped camera, leaving the exam tab or full-screen mode, and blocked clipboard or print actions can trigger an audible and on-screen warning. The configured warning threshold suspends the attempt; faculty can review and re-enable it from Proctoring activity. The student’s answer draft is preserved for review and continuation.
 
 Students can update their profile and change their password from the account menu. Staff dashboards include shortcuts for exam creation, student management, result review, and suspended-attempt review.
 
@@ -119,3 +125,5 @@ The Administration navigation option is displayed only for accounts with the adm
 Existing administrators can create additional administrator accounts from the Administration page. The server verifies the requester’s administrator role, and each new account is created with its own password.
 
 Administrators can also edit, suspend, reactivate, or remove other administrator accounts from the Faculty page. An administrator cannot change their own access there, and the last active administrator cannot be suspended or removed.
+
+The administrator **Settings** page controls student self-registration, the default duration and points used by the examination builder, and the number of proctoring warnings before an attempt is suspended. Examination authors can separately enable question-order and answer-choice shuffling in the assessment builder. The server stores a stable randomized layout for each attempt so refreshes and resumes preserve question order and automatic scoring remains correct.
