@@ -1,11 +1,57 @@
+import logging
 from datetime import datetime, timezone
 from threading import Lock
 
 from django.core.cache.backends.base import DEFAULT_TIMEOUT, BaseCache
+from django.core.cache.backends.redis import RedisCache
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
+from redis.exceptions import RedisError
 
 from .db import client
+
+logger = logging.getLogger(__name__)
+
+
+class RedisMongoFailoverCache(BaseCache):
+    """Use Redis when available and fall back to the shared MongoDB cache."""
+
+    def __init__(self, location, params):
+        super().__init__(params)
+        self._redis = RedisCache(location, params)
+        self._mongo = MongoCache("rate_limits", params)
+        self._using_mongo = False
+
+    def _call(self, method, *args, **kwargs):
+        if self._using_mongo:
+            return getattr(self._mongo, method)(*args, **kwargs)
+        try:
+            return getattr(self._redis, method)(*args, **kwargs)
+        except (RedisError, OSError) as error:
+            self._using_mongo = True
+            logger.warning("Redis rate-limit cache is unavailable; using MongoDB fallback: %s", error)
+            return getattr(self._mongo, method)(*args, **kwargs)
+
+    def add(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+        return self._call("add", key, value, timeout=timeout, version=version)
+
+    def get(self, key, default=None, version=None):
+        return self._call("get", key, default=default, version=version)
+
+    def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+        return self._call("set", key, value, timeout=timeout, version=version)
+
+    def touch(self, key, timeout=DEFAULT_TIMEOUT, version=None):
+        return self._call("touch", key, timeout=timeout, version=version)
+
+    def delete(self, key, version=None):
+        return self._call("delete", key, version=version)
+
+    def clear(self):
+        return self._call("clear")
+
+    def incr(self, key, delta=1, version=None):
+        return self._call("incr", key, delta=delta, version=version)
 
 
 class MongoCache(BaseCache):

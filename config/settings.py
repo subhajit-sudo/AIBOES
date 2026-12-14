@@ -112,7 +112,15 @@ MONGO_IDENTITY_DB_NAME = os.getenv("MONGO_IDENTITY_DB_NAME", "").strip() or MONG
 MONGO_ACADEMIC_DB_NAME = os.getenv("MONGO_ACADEMIC_DB_NAME", "").strip() or MONGO_DB_NAME
 _HAS_REMOTE_MONGO = bool(MONGO_URI) and not MONGO_URI.startswith(("mongodb://127.0.0.1", "mongodb://localhost"))
 REDIS_URL = (os.getenv("REDIS_URL") or os.getenv("KV_URL") or "").strip()
-if REDIS_URL:
+if REDIS_URL and _HAS_REMOTE_MONGO:
+    CACHES = {
+        "default": {
+            "BACKEND": "exam.cache.RedisMongoFailoverCache",
+            "LOCATION": REDIS_URL,
+            "OPTIONS": {"socket_connect_timeout": 5, "socket_timeout": 5},
+        }
+    }
+elif REDIS_URL:
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
